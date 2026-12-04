@@ -64,6 +64,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 	### **WORK IN PROGRESS**
 -->
 ### **WORK IN PROGRESS**
+- (@GermanBluefox) The ports of go2rtc are reported to js-controller 8, which warns when a port is used twice
 - (typhosj) When the Eufy cloud suddenly stops listing the cameras for a saved login, the adapter now logs in again by itself and leaves a warning in the log (reported in the forum)
 
 ### 3.6.5 (2026-11-19)

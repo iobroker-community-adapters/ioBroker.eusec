@@ -87,6 +87,7 @@ import { createVideoFilter, streamToGo2rtc } from './lib/video';
 import { OnDemandStreams, startUntilDelivered } from './lib/ondemand';
 import { GO2RTC_VERSION, provideGo2rtc } from './lib/go2rtcBinary';
 import { parseTalkbackSource, pipeToTalkback, talkbackFfmpegArgs, waitForDeviceEvent } from './lib/talkback';
+import { registerUsedResource } from './lib/usedResources';
 
 /** Restart backoff for go2rtc: 1s, 2s, 4s ... capped, reset once it stayed up for a while. */
 const GO2RTC_RESTART_DELAY_MIN = 1000;
@@ -529,6 +530,18 @@ export class euSec extends Adapter {
                     }
                 }
                 this.startGo2rtc(JSON.stringify(go2rtcConfig));
+                // go2rtc runs as a child process of this instance and listens on these ports.
+                for (const [type, port] of [
+                    ['tcpPort', this.config.go2rtc_api_port],
+                    ['tcpPort', this.config.go2rtc_rtsp_port],
+                    ['udpPort', this.config.go2rtc_srtp_port],
+                    ['tcpPort', this.config.go2rtc_webrtc_port],
+                    ['udpPort', this.config.go2rtc_webrtc_port],
+                ] as const) {
+                    if (Number(port) > 0) {
+                        void registerUsedResource(this, type, { port: Number(port) });
+                    }
+                }
             }
         }
         try {
