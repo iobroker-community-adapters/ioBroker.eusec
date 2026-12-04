@@ -372,7 +372,10 @@ export class euSec extends Adapter {
             // Must happen before initialize(), the first API call is made during login.
             keepStationsConnected(parseSerialList(this.config.keepConnectedStations));
             excludeDevices(parseSerialList(this.config.excludedDevices));
-            applyEufyApiCompatibility(message => this.logger.info(message));
+            applyEufyApiCompatibility(
+                message => this.logger.info(message),
+                message => this.logger.warn(message),
+            );
 
             this.eufy = await EufySecurity.initialize(config, this.logger);
             this.eufy.on('persistent data', (data: string) => this.onPersistentData(data));

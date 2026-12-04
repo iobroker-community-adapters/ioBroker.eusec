@@ -216,6 +216,17 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
     let callArguments: unknown[][] = [];
     // Pictures that reached the library's handler, in order, with the file name they came with.
     const downloads: { file: string; image: Buffer }[] = [];
+    const warnings: string[] = [];
+    // What the cloud answers the fake library's station list requests with, one per call, before it
+    // falls back to a list with stations. 'outage' is a request that never got an answer, 'refused'
+    // an answer with an error code; both end in an empty list in the library.
+    let stationAnswers: unknown[] = [];
+    // The fake library's cloud session: null once its token is gone, which stops every request.
+    let sessionToken: string | null = 'stored';
+    let loginWorks = true;
+    let logins: unknown[] = [];
+    // The answer the fake HTTP layer hands out next.
+    let nextResponse: ApiResponse | undefined;
 
     before(() => {
         (EufySecurity.prototype as unknown as { onStationImageDownload: unknown }).onStationImageDownload = (
@@ -243,11 +254,34 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
                 { device_sn: 'C37SERIAL', station_sn: 'T8030', device_type: 10037, params: [] },
             ] as unknown as DeviceListResponse[]);
         };
-        HTTPApi.prototype.getStationList = function (): Promise<StationListResponse[]> {
-            return Promise.resolve([
-                { station_sn: 'T8170', device_type: 10031 },
-                { station_sn: 'T8030', device_type: 18 },
-            ] as StationListResponse[]);
+        HTTPApi.prototype.request = function (): Promise<ApiResponse> {
+            return Promise.resolve(nextResponse as ApiResponse);
+        };
+        // Stands in for the library: every failure and every empty answer becomes the same empty list.
+        HTTPApi.prototype.getStationList = async function (): Promise<StationListResponse[]> {
+            const answer =
+                stationAnswers.length > 0
+                    ? stationAnswers.shift()
+                    : [
+                          { station_sn: 'T8170', device_type: 10031 },
+                          { station_sn: 'T8030', device_type: 18 },
+                      ];
+            if (sessionToken === null || answer === 'outage') {
+                return [];
+            }
+            nextResponse = { status: 200, data: { code: answer === 'refused' ? 26006 : 0 } } as ApiResponse;
+            await this.request({ method: 'post', endpoint: 'v2/house/station_list' });
+            return answer === 'refused' ? [] : (answer as StationListResponse[]);
+        };
+        (HTTPApi.prototype as unknown as { invalidateToken: () => void }).invalidateToken = function (): void {
+            sessionToken = null;
+        };
+        HTTPApi.prototype.login = function (options?: unknown): Promise<void> {
+            logins.push(options);
+            if (loginWorks && (sessionToken === null || (options as { force?: boolean } | undefined)?.force)) {
+                sessionToken = `fresh ${logins.length}`;
+            }
+            return Promise.resolve();
         };
         // Stands in for the library: a station list entry with a battery makes it an energy saving device.
         P2PClientProtocol.prototype.updateRawStation = function (value: StationListResponse): void {
@@ -255,7 +289,10 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
                 value as unknown as { battery: boolean }
             ).battery;
         };
-        applyEufyApiCompatibility(message => messages.push(message));
+        applyEufyApiCompatibility(
+            message => messages.push(message),
+            message => warnings.push(message),
+        );
     });
 
     beforeEach(() => {
@@ -406,6 +443,82 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         it('should keep every device without a list', async () => {
             expect(serials(await api.getDeviceList())).to.deep.equal(['T8170', 'T8000', 'C37SERIAL']);
             expect(serials(await api.getStationList())).to.deep.equal(['T8170', 'T8030']);
+        });
+    });
+
+    describe('empty station list', () => {
+        const stations = (list: StationListResponse[]): string[] => list.map(entry => entry.station_sn);
+        const reloginWarnings = (): number =>
+            warnings.filter(message => message.includes('logs in to the Eufy cloud again')).length;
+
+        // Every test starts with a working session after a list with stations, as on a running instance.
+        beforeEach(async () => {
+            sessionToken = 'stored';
+            loginWorks = true;
+            stationAnswers = [];
+            await api.getStationList();
+            logins = [];
+        });
+
+        afterEach(() => excludeDevices([]));
+
+        it('should log in again and fetch the list once more when the cloud answers with an empty list', async () => {
+            const before = reloginWarnings();
+            stationAnswers = [[]];
+            expect(stations(await api.getStationList())).to.deep.equal(['T8170', 'T8030']);
+            expect(logins).to.have.length(1);
+            expect(sessionToken, 'new login').to.equal('fresh 1');
+            expect(reloginWarnings(), 'a warning, not an info line').to.equal(before + 1);
+        });
+
+        it('should log in only once while the list stays empty', async () => {
+            stationAnswers = [[], [], []];
+            expect(await api.getStationList()).to.deep.equal([]);
+            expect(await api.getStationList(), 'next refresh').to.deep.equal([]);
+            expect(logins).to.have.length(1);
+        });
+
+        it('should log in again after the list had stations in between', async () => {
+            stationAnswers = [[], [], [{ station_sn: 'T8170', device_type: 10031 }], []];
+            await api.getStationList();
+            await api.getStationList();
+            await api.getStationList();
+            expect(logins).to.have.length(2);
+        });
+
+        it('should not log in again for a list that the exclusion emptied', async () => {
+            excludeDevices(['T8170', 'T8030']);
+            expect(await api.getStationList()).to.deep.equal([]);
+            expect(logins).to.have.length(0);
+        });
+
+        it('should pass an answer that is not a list through without logging in', async () => {
+            stationAnswers = [undefined, {}];
+            expect(await api.getStationList()).to.equal(undefined);
+            expect(await api.getStationList()).to.deep.equal({});
+            expect(logins).to.have.length(0);
+        });
+
+        it('should not log in again when the request got no answer, and keep the session', async () => {
+            stationAnswers = ['outage'];
+            expect(await api.getStationList()).to.deep.equal([]);
+            expect(logins).to.have.length(0);
+            expect(stations(await api.getStationList()), 'after the outage').to.deep.equal(['T8170', 'T8030']);
+        });
+
+        it('should not log in again when the cloud refused the request with an error code', async () => {
+            stationAnswers = ['refused'];
+            expect(await api.getStationList()).to.deep.equal([]);
+            expect(logins).to.have.length(0);
+        });
+
+        it('should keep the stored session when the new login fails', async () => {
+            loginWorks = false;
+            stationAnswers = [[], []];
+            expect(await api.getStationList()).to.deep.equal([]);
+            expect(logins).to.have.length(1);
+            expect(sessionToken, 'old login still in use').to.equal('stored');
+            expect(stations(await api.getStationList()), 'next refresh').to.deep.equal(['T8170', 'T8030']);
         });
     });
 

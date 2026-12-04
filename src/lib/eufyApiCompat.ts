@@ -17,6 +17,7 @@
  * 8. Excluded devices: devices and stations the instance ignores, as configured - same.
  * 9. P2P event pictures: rebuilt at a fixed 288x176, which turns larger ones into grey streaks - same.
  * 10. P2P send queue: a command that aged out stops the queue, so no later command is sent - same.
+ * 11. Empty station list: the cloud can answer a stored login with empty lists instead of an error - same.
  *
  * ## 1. Success code
  *
@@ -200,6 +201,39 @@
  * The adapter moves on to the next queued command after each one that aged out.
  *
  * Remove this shim once the library continues with the queue after dropping a stale command.
+ *
+ * ## 11. Empty station list
+ *
+ * The library keeps its login token in driver.json and reuses it after a restart. From 2026-12-01 the
+ * cloud answered such a stored login of one account with code 0 and empty lists instead of an error,
+ * on two installations at once, while the Eufy app on the same account showed every camera:
+ *
+ *     [http] [HTTPApi.refreshStationData] No stations found.
+ *     [http] [HTTPApi.refreshDeviceData] No devices found.
+ *
+ * Without an error the library never logs in again. Livestreams then fail with "no connection to
+ * station" in the log and "mse: streams: unknown error" in the player, and an instance restarted in
+ * that state deletes the states of every device it no longer gets. Deleting driver.json, which
+ * forces a new login, fixed it (forum topic 85382).
+ *
+ * The station list is fetched before the device list and every device has a station, so an empty
+ * station list is where the adapter logs in again and fetches the list once more. It uses the forced
+ * login of the library's own token renewal, which keeps the stored login in use if the new one
+ * fails. The library returns the same empty list when the request fails or the cloud answers with an
+ * error code, so the adapter remembers the answer code of the station list request and logs in again
+ * only after code 0: an outage or a refused request must not cost a login. It does that once until
+ * a list with stations arrives, so an account without any device costs one extra login per adapter
+ * start. Excluded stations do not count: the check runs before they are removed.
+ *
+ * Known limit: only the legacy login is renewed, and the library saves the new token only on the
+ * next connect, so a restart reuses the stale one and logs in again once more. driver.json also
+ * holds the v6 session and the device id; if a new legacy login does not bring the stations back,
+ * deleting driver.json is still the way out, as the log message says. Until then an instance that
+ * starts in this state still deletes the states of its devices, because the adapter removes every
+ * device the lists no longer contain.
+ *
+ * This guards against a backend behaviour, not a library defect; keep it as long as the library
+ * reuses stored tokens.
  */
 
 import {
@@ -402,6 +436,7 @@ export const isExcludedEntry = (entry: unknown): boolean => {
 
 /** `HTTPApi.apiPushCheck`, which is private. */
 const LEGACY_PUSH_CHECK = 'v1/app/review/app_push_check';
+const STATION_LIST = 'v2/house/station_list';
 
 /**
  * Tells a push connection that never came up from one that closed after it was established. The
@@ -437,8 +472,9 @@ let patched = false;
  * EufySecurity.initialize(); applying it more than once is a no-op.
  *
  * @param log Called once per shim, the first time it has to correct something
+ * @param warn Called when a shim finds the instance degraded, for example without stations
  */
-export const applyEufyApiCompatibility = (log: (message: string) => void): void => {
+export const applyEufyApiCompatibility = (log: (message: string) => void, warn: (message: string) => void): void => {
     if (patched) {
         return;
     }
@@ -557,8 +593,45 @@ export const applyEufyApiCompatibility = (log: (message: string) => void): void 
         return devices;
     };
 
+    // 11. Log in again once when the cloud answers the stored session with an empty station list.
+    // The library returns the same empty list for a failed request, so the answer code tells them apart.
+    const requestBeforeStationCheck = HTTPApi.prototype.request;
+    let stationListAnswered = false;
+    let reloggedForEmptyList = false;
+
+    HTTPApi.prototype.request = async function (
+        request: HTTPApiRequest,
+        withoutUrlPrefix?: boolean,
+    ): Promise<ApiResponse> {
+        const response = await requestBeforeStationCheck.call(this, request, withoutUrlPrefix);
+        if (request.endpoint === STATION_LIST) {
+            stationListAnswered = response?.status === 200 && (response.data as { code?: unknown })?.code === 0;
+        }
+        return response;
+    };
+
+    const fetchStations = async (api: HTTPApi): Promise<StationListResponse[]> => {
+        stationListAnswered = false;
+        return originalGetStationList.call(api);
+    };
+
     HTTPApi.prototype.getStationList = async function (): Promise<StationListResponse[]> {
-        const stations = removeExcluded(await originalGetStationList.call(this));
+        let fetched = await fetchStations(this);
+        if (!Array.isArray(fetched)) {
+            return fetched;
+        }
+        if (fetched.length > 0) {
+            reloggedForEmptyList = false;
+        } else if (stationListAnswered && !reloggedForEmptyList) {
+            reloggedForEmptyList = true;
+            warn(
+                'The Eufy cloud reports no stations for this account. The adapter logs in to the Eufy cloud again. If the cameras stay missing although the Eufy app shows them, stop the instance, delete the file driver.json of the instance and start it again.',
+            );
+            // Same call as the library's own token renewal: the stored login stays in use if this one fails.
+            await this.login({ force: true });
+            fetched = await fetchStations(this);
+        }
+        const stations = removeExcluded(fetched);
         reportSubstitutes(substituteDeviceTypes(stations));
         return stations;
     };
