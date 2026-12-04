@@ -146,6 +146,7 @@
     "readme": "https://github.com/iobroker-community-adapters/ioBroker.eusec/blob/master/README.md",
     "loglevel": "info",
     "mode": "daemon",
+    "declareUsedResources": true,
     "type": "alarm",
     "compact": false,
     "connectionType": "cloud",
