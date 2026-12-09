@@ -301,7 +301,18 @@ export class ClipRecorder {
         const { hooks, options } = this;
         let duration = options.duration;
         let part: string | undefined;
+        let startedHere = false;
         try {
+            if (!options.onDemand) {
+                if (!(await hooks.isStreaming(serial))) {
+                    if (!(await hooks.startLivestream(serial))) {
+                        hooks.log.info(`Clip of device ${serial} skipped, its livestream could not be started`);
+                        return undefined;
+                    }
+                    startedHere = true;
+                }
+                await this.waitForProducer(serial);
+            }
             if (options.maxLivestreamDuration > 0 && options.maxLivestreamDuration < duration) {
                 hooks.log.info(
                     `Clip of device ${serial} shortened to ${options.maxLivestreamDuration} seconds, the maximum livestream duration`,
@@ -341,7 +352,56 @@ export class ClipRecorder {
                 await fs.unlink(part).catch(() => undefined);
             }
             return undefined;
+        } finally {
+            if (startedHere && !this.closed) {
+                await this.stopIfUnwatched(serial);
+            }
         }
+    }
+
+    /**
+     * Waits until go2rtc lists a producer for the device's stream. Connecting before that, go2rtc
+     * answers ffmpeg with HTTP 500 at once.
+     *
+     * @param serial Serial number of the device, which is also its go2rtc stream name
+     */
+    private async waitForProducer(serial: string): Promise<void> {
+        for (let waited = 0; waited < PRODUCER_WAIT_MS; waited += PRODUCER_POLL_MS) {
+            const counts = await this.hooks.streamCounts([serial]).catch(() => undefined);
+            if ((counts?.[serial]?.producers ?? 0) > 0) {
+                return;
+            }
+            await this.delay(PRODUCER_POLL_MS);
+        }
+        throw new Error(`no picture within ${PRODUCER_WAIT_MS / 1000} seconds`);
+    }
+
+    /**
+     * Stops a livestream the clip started, unless go2rtc still lists a consumer. When go2rtc does
+     * not answer, the livestream is left to its maximum duration.
+     * Known limit: after a clip of the compatibility stream, go2rtc's transcoding ffmpeg can still be
+     * listed for a moment, and the livestream then runs until maxLivestreamDuration.
+     *
+     * @param serial Serial number of the device
+     */
+    private async stopIfUnwatched(serial: string): Promise<void> {
+        await this.delay(CONSUMER_SETTLE_MS);
+        const names = [...new Set([serial, this.hooks.streamName(serial)])];
+        try {
+            const counts = await this.hooks.streamCounts(names);
+            if (names.some(name => (counts[name]?.consumers ?? 0) > 0)) {
+                this.hooks.log.debug(`Livestream of device ${serial} is still watched, left running after the clip`);
+                return;
+            }
+        } catch (error) {
+            this.hooks.log.debug(
+                `go2rtc did not tell who watches device ${serial} (${(error as Error).message}), livestream left running`,
+            );
+            return;
+        }
+        await this.hooks.stopLivestream(serial).catch((error: Error) => {
+            this.hooks.log.warn(`Cannot stop the livestream of device ${serial} after the clip: ${error.message}`);
+        });
     }
 
     private runFfmpeg(args: string[], duration: number): Promise<void> {

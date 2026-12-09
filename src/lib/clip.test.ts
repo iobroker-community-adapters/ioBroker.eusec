@@ -9,7 +9,9 @@ import {
     CLIP_DURATION,
     CLIP_KEEP,
     ClipRecorder,
+    CONSUMER_SETTLE_MS,
     HARD_LIMIT_EXTRA_MS,
+    PRODUCER_WAIT_MS,
     buildClipArgs,
     clipFileName,
     fetchStreamCounts,
@@ -272,6 +274,7 @@ class FakeClock {
         this.timers = this.timers.filter(timer => timer.id !== id);
     };
     public async advance(ms: number): Promise<void> {
+        await flushAll();
         const end = this.time + ms;
         for (;;) {
             const due = this.timers.filter(timer => timer.at <= end).sort((a, b) => a.at - b.at)[0];
@@ -291,6 +294,17 @@ class FakeClock {
 const until = async (condition: () => boolean): Promise<void> => {
     const deadline = Date.now() + 1500;
     while (!condition() && Date.now() < deadline) {
+        await new Promise(resolve => setImmediate(resolve));
+    }
+};
+
+/** Advances the clock until the recorder is done: its next timer is only set after real file system work. */
+const settle = async (clock: FakeClock, result: Promise<unknown>, ms = CONSUMER_SETTLE_MS): Promise<void> => {
+    let done = false;
+    void result.then(() => (done = true));
+    const deadline = Date.now() + 1500;
+    while (!done && Date.now() < deadline) {
+        await clock.advance(ms);
         await new Promise(resolve => setImmediate(resolve));
     }
 };
@@ -557,5 +571,214 @@ describe('clip => ClipRecorder', () => {
         expect(await h.recorder.record(serial, 'x')).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
         expect(h.spawned).to.have.length(0);
+    });
+});
+
+describe('clip => ClipRecorder in push mode', () => {
+    afterEach(async () => {
+        for (const dir of tempDirs.splice(0)) {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    const serial = 'S';
+    const counts = (
+        names: string[],
+        producers: number,
+        consumers = 0,
+    ): Record<string, { producers: number; consumers: number }> =>
+        Object.fromEntries(names.map(name => [name, { producers, consumers }]));
+
+    it('should start the livestream, wait for the producer and stop it again', async () => {
+        let streaming = false;
+        let producers = 0;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve(true);
+                },
+                stopLivestream: () => {
+                    streaming = false;
+                    h.calls.push('stop');
+                    return Promise.resolve();
+                },
+                streamCounts: names => Promise.resolve(counts(names, producers)),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await h.clock.advance(1000);
+        expect(h.spawned).to.have.length(0);
+        producers = 1;
+        await h.clock.advance(250);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await until(() => h.published.length === 1);
+        expect(h.calls).to.deep.equal([]);
+        await settle(h.clock, result);
+        await result;
+        expect(h.calls).to.deep.equal(['stop']);
+    });
+
+    it('should leave a livestream it started running while somebody else watches it', async () => {
+        let streaming = false;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                streamName: name => `${name}_compat`,
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve(true);
+                },
+                streamCounts: names =>
+                    Promise.resolve(
+                        Object.fromEntries(
+                            names.map(name => [name, { producers: 1, consumers: name.endsWith('_compat') ? 1 : 0 }]),
+                        ),
+                    ),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        expect(h.spawned[0].args).to.include('rtsp://127.0.0.1:8554/S_compat');
+        await h.spawned[0].succeed();
+        await until(() => h.published.length === 1);
+        await settle(h.clock, result);
+        await result;
+        expect(h.calls.filter(call => call.startsWith('stop'))).to.deep.equal([]);
+    });
+
+    it('should leave a livestream it started running when go2rtc does not answer the check', async () => {
+        let streaming = false;
+        let answering = true;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve(true);
+                },
+                streamCounts: names =>
+                    answering ? Promise.resolve(counts(names, 1)) : Promise.reject(new Error('connect ECONNREFUSED')),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        answering = false;
+        await h.spawned[0].succeed();
+        await until(() => h.published.length === 1);
+        await settle(h.clock, result);
+        await result;
+        expect(h.calls.filter(call => call.startsWith('stop'))).to.deep.equal([]);
+    });
+
+    it('should not stop a livestream somebody else started', async () => {
+        const h = await makeHarness({ onDemand: false }, { isStreaming: () => Promise.resolve(true) });
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await settle(h.clock, result);
+        await result;
+        expect(h.calls).to.deep.equal([]);
+    });
+
+    it('should skip the clip when the livestream start is refused', async () => {
+        const h = await makeHarness(
+            { onDemand: false },
+            { isStreaming: () => Promise.resolve(false), startLivestream: () => Promise.resolve(false) },
+        );
+        expect(await h.recorder.record(serial, 'x')).to.equal(undefined);
+        expect(h.spawned).to.have.length(0);
+        expect(h.warnings).to.deep.equal([]);
+        expect(h.infos.some(line => line.includes('skipped'))).to.equal(true);
+    });
+
+    it('should give up and stop the livestream when no producer shows up in time', async () => {
+        let streaming = false;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve(true);
+                },
+                streamCounts: names => Promise.resolve(counts(names, 0)),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await h.clock.advance(PRODUCER_WAIT_MS);
+        await settle(h.clock, result);
+        expect(await result).to.equal(undefined);
+        expect(h.spawned).to.have.length(0);
+        expect(h.warnings).to.have.length(1);
+        expect(h.warnings[0]).to.contain('no picture within 20 seconds');
+        expect(h.calls).to.include('stop S');
+    });
+
+    it('should keep polling when go2rtc does not answer while waiting for the producer', async () => {
+        let asked = 0;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(true),
+                streamCounts: names => {
+                    asked++;
+                    return asked < 3
+                        ? Promise.reject(new Error('connect ECONNREFUSED'))
+                        : Promise.resolve(counts(names, 1));
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await h.clock.advance(500);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        expect(await result).to.not.equal(undefined);
+    });
+
+    it('should not stop the livestream after close', async () => {
+        let streaming = false;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve(true);
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        h.recorder.close();
+        await settle(h.clock, result);
+        await result;
+        expect(h.calls.filter(call => call.startsWith('stop'))).to.deep.equal([]);
+    });
+
+    it('should not start or poll anything in on-demand mode', async () => {
+        let counted = 0;
+        const h = await makeHarness(
+            { onDemand: true },
+            {
+                isStreaming: () => Promise.resolve(false),
+                streamCounts: names => {
+                    counted++;
+                    return Promise.resolve(counts(names, 0));
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await settle(h.clock, result);
+        await result;
+        expect(h.calls).to.deep.equal([]);
+        expect(counted).to.equal(0);
     });
 });
