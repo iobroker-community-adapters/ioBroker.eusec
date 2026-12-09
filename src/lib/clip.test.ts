@@ -434,7 +434,8 @@ describe('clip => ClipRecorder', () => {
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
         expect(h.warnings[0]).to.not.contain('secret');
-        expect(h.warnings[0]).to.contain('404 Not Found');
+        expect(h.warnings[0]).to.not.contain('ret@');
+        expect(h.warnings[0]).to.contain('rtsp://***@127.0.0.1:8554/S: 404 Not Found');
     });
 
     it('should not spawn ffmpeg when the recorder is closed before it starts', async () => {
