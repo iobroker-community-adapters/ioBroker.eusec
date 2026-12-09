@@ -646,7 +646,10 @@ describe('clip => ClipRecorder', () => {
             await until(() => h.spawned.length === 1);
             const args = h.spawned[0].args;
             expect(args[args.indexOf('-t') + 1], String(max)).to.equal('15');
-            expect(h.infos.filter(line => line.includes('shortened')), String(max)).to.deep.equal([]);
+            expect(
+                h.infos.filter(line => line.includes('shortened')),
+                String(max),
+            ).to.deep.equal([]);
             await h.spawned[0].succeed();
             await result;
         }

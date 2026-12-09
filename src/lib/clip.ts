@@ -468,24 +468,15 @@ export class ClipRecorder {
                     }
                 }
             });
-            let killTimer: unknown;
-            const timer = this.setTimer(() => {
-                timedOut = true;
-                child.kill('SIGTERM');
-                // Without 'close' the clip would hold the device forever: no further clip of it.
-                killTimer = this.setTimer(() => {
-                    child.kill('SIGKILL');
-                    done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
-                }, KILL_GRACE_MS);
-            }, limit);
+            // The hard limit, and after it the kill timer.
+            const timers: unknown[] = [];
             const done = (error?: Error): void => {
                 if (settled) {
                     return;
                 }
                 settled = true;
-                this.clearTimer(timer);
-                if (killTimer !== undefined) {
-                    this.clearTimer(killTimer);
+                for (const timer of timers) {
+                    this.clearTimer(timer);
                 }
                 this.processes.delete(child);
                 if (error) {
@@ -494,6 +485,19 @@ export class ClipRecorder {
                     resolve();
                 }
             };
+            timers.push(
+                this.setTimer(() => {
+                    timedOut = true;
+                    child.kill('SIGTERM');
+                    // Without 'close' the clip would hold the device forever: no further clip of it.
+                    timers.push(
+                        this.setTimer(() => {
+                            child.kill('SIGKILL');
+                            done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
+                        }, KILL_GRACE_MS),
+                    );
+                }, limit),
+            );
             child.on('error', error => done(error));
             // 'close', not 'exit': only 'close' guarantees that stderr is drained, so lastLine is complete.
             child.on('close', (code, signal) => {
