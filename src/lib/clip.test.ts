@@ -529,8 +529,23 @@ describe('clip => ClipRecorder', () => {
         expect(h.warnings[0]).to.contain('ENOENT');
     });
 
-    it('should stop a hanging ffmpeg after the duration plus the hard limit', async () => {
-        const h = await makeHarness({ duration: 15 });
+    it('should give a hanging ffmpeg the start-up time of the camera on top of the hard limit on demand', async () => {
+        // On demand ffmpeg itself starts the livestream, so waking the camera runs inside its time.
+        const h = await makeHarness({ duration: 15, onDemand: true });
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.clock.advance(15000 + HARD_LIMIT_EXTRA_MS + PRODUCER_WAIT_MS - 1);
+        expect(h.spawned[0].signals).to.deep.equal([]);
+        await h.clock.advance(1);
+        expect(h.spawned[0].signals).to.deep.equal(['SIGTERM']);
+        expect(await result).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
+        expect(h.warnings[0]).to.contain('did not finish within 50 seconds');
+    });
+
+    it('should stop a hanging ffmpeg after the duration plus the hard limit in push mode', async () => {
+        // In push mode the picture is already there when ffmpeg starts.
+        const h = await makeHarness({ duration: 15, onDemand: false });
         const result = h.recorder.record(serial, 'x');
         await until(() => h.spawned.length === 1);
         await h.clock.advance(15000 + HARD_LIMIT_EXTRA_MS - 1);
@@ -538,6 +553,7 @@ describe('clip => ClipRecorder', () => {
         await h.clock.advance(1);
         expect(h.spawned[0].signals).to.deep.equal(['SIGTERM']);
         expect(await result).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
         expect(h.warnings[0]).to.contain('did not finish within 30 seconds');
     });
 

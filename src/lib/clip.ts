@@ -430,7 +430,9 @@ export class ClipRecorder {
         return new Promise((resolve, reject) => {
             const child = (this.hooks.spawn ?? defaultSpawn)(this.options.ffmpeg, args);
             this.processes.add(child);
-            const limit = duration * 1000 + HARD_LIMIT_EXTRA_MS;
+            // On demand ffmpeg's own request starts the livestream, so the camera's wake-up and the
+            // P2P start run inside this time; push mode waited for the producer before.
+            const limit = duration * 1000 + HARD_LIMIT_EXTRA_MS + (this.options.onDemand ? PRODUCER_WAIT_MS : 0);
             let lastLine = '';
             let pending = '';
             let timedOut = false;
