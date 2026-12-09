@@ -550,7 +550,11 @@ export class euSec extends Adapter {
                             const device = await this.eufy.getDevice(serial);
                             const station = await this.eufy.getStation(device.getStationSerial());
                             for (const other of await this.eufy.getDevicesFromStation(station.getSerial())) {
-                                if (other.getSerial() !== serial && station.isLiveStreaming(other)) {
+                                if (
+                                    other.getSerial() !== serial &&
+                                    other.hasCommand(CommandName.DeviceStartLivestream) &&
+                                    station.isLiveStreaming(other)
+                                ) {
                                     return other.getSerial();
                                 }
                             }
