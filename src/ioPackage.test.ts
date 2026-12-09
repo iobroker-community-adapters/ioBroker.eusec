@@ -2,6 +2,8 @@ import { expect } from 'chai';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { CLIP_DURATION, CLIP_KEEP } from './lib/clip';
+
 describe('io-package.json', () => {
     const ioPackage = JSON.parse(readFileSync(join(__dirname, '..', 'io-package.json'), 'utf-8'));
 
@@ -17,5 +19,11 @@ describe('io-package.json', () => {
     // which adapter 2.x and older set and which keeps node 22 and newer from starting the instance.
     it('should clear the node process parameters of every instance on upgrade', () => {
         expect(ioPackage.common.nodeProcessParams).to.deep.equal([]);
+    });
+
+    it('should ship the event clip defaults the runtime uses', () => {
+        expect(ioPackage.native.clipDevices).to.deep.equal([]);
+        expect(ioPackage.native.clipDuration).to.equal(CLIP_DURATION.default);
+        expect(ioPackage.native.clipKeep).to.equal(CLIP_KEEP.default);
     });
 });

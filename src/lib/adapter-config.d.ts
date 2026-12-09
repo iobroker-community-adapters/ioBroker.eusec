@@ -19,6 +19,9 @@ declare global {
             keepConnectedStations: string[];
             excludedDevices: string[];
             compatStreamDevices: string[];
+            clipDevices: string[];
+            clipDuration: number;
+            clipKeep: number;
             alarmSoundDuration: number;
             go2rtc_api_port: number;
             go2rtc_rtsp_port: number;
