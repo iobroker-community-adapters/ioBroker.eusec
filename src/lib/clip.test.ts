@@ -13,6 +13,7 @@ import {
     ClipRecorder,
     CONSUMER_SETTLE_MS,
     HARD_LIMIT_EXTRA_MS,
+    KILL_GRACE_MS,
     PRODUCER_WAIT_MS,
     buildClipArgs,
     clipFileName,
@@ -544,6 +545,47 @@ describe('clip => ClipRecorder', () => {
         expect(h.warnings[0]).to.contain('did not finish within 50 seconds');
     });
 
+    it('should kill and give up an ffmpeg that does not end after the hard limit', async () => {
+        /** An ffmpeg that never reports 'close', whatever it is sent. */
+        class DeafProcess extends FakeProcess {
+            public override kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
+                this.signals.push(signal);
+                return true;
+            }
+        }
+        const spawned: FakeProcess[] = [];
+        const h = await makeHarness(
+            { duration: 15, onDemand: false },
+            {
+                spawn: (_command, args) => {
+                    const child = spawned.length === 0 ? new DeafProcess(args) : new FakeProcess(args);
+                    spawned.push(child);
+                    return child;
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => spawned.length === 1);
+        await fs.writeFile(spawned[0].output, 'partial');
+        await h.clock.advance(15000 + HARD_LIMIT_EXTRA_MS);
+        expect(spawned[0].signals).to.deep.equal(['SIGTERM']);
+        await h.clock.advance(KILL_GRACE_MS - 1);
+        expect(spawned[0].signals).to.deep.equal(['SIGTERM']);
+        expect(h.recorder.isRecording(serial)).to.equal(true);
+        await h.clock.advance(1);
+        expect(spawned[0].signals).to.deep.equal(['SIGTERM', 'SIGKILL']);
+        expect(await result).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
+        expect(h.warnings[0]).to.contain('did not finish within 30 seconds');
+        expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
+        expect(h.recorder.isRecording(serial)).to.equal(false);
+        // The device is free again: the next clip records.
+        const next = h.recorder.record(serial, 'y');
+        await until(() => spawned.length === 2);
+        await spawned[1].succeed();
+        expect(await next).to.equal(finalFile(h.dir).replace('072018', '072053'));
+    });
+
     it('should stop a hanging ffmpeg after the duration plus the hard limit in push mode', async () => {
         // In push mode the picture is already there when ffmpeg starts.
         const h = await makeHarness({ duration: 15, onDemand: false });
@@ -556,6 +598,9 @@ describe('clip => ClipRecorder', () => {
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
         expect(h.warnings[0]).to.contain('did not finish within 30 seconds');
+        // The kill timer goes with the 'close' that came in time.
+        expect(h.clock.pending).to.equal(0);
+        expect(h.spawned[0].signals).to.deep.equal(['SIGTERM']);
     });
 
     it('should shorten the clip to end before the maximum livestream duration', async () => {

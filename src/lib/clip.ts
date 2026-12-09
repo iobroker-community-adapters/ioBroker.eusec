@@ -189,6 +189,8 @@ export const PRODUCER_POLL_MS = 250;
  * for data that never comes. A clip that is not done this long after its duration is given up.
  */
 export const HARD_LIMIT_EXTRA_MS = 15000;
+/** How long an ffmpeg stopped at the hard limit gets to end before it is killed and given up. */
+export const KILL_GRACE_MS = 5000;
 /**
  * Seconds a livestream runs before ffmpeg records its first frame (producer poll, spawn, RTSP
  * handshake, keyframe). The adapter counts maxLivestreamDuration from the first picture.
@@ -455,9 +457,15 @@ export class ClipRecorder {
                     }
                 }
             });
+            let killTimer: unknown;
             const timer = this.setTimer(() => {
                 timedOut = true;
                 child.kill('SIGTERM');
+                // Without 'close' the clip would hold the device forever: no further clip of it.
+                killTimer = this.setTimer(() => {
+                    child.kill('SIGKILL');
+                    done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
+                }, KILL_GRACE_MS);
             }, limit);
             const done = (error?: Error): void => {
                 if (settled) {
@@ -465,6 +473,9 @@ export class ClipRecorder {
                 }
                 settled = true;
                 this.clearTimer(timer);
+                if (killTimer !== undefined) {
+                    this.clearTimer(killTimer);
+                }
                 this.processes.delete(child);
                 if (error) {
                     reject(error);
