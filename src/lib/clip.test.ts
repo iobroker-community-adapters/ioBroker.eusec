@@ -1,8 +1,15 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { expect } from 'chai';
 
 import {
     CLIP_DURATION,
     CLIP_KEEP,
+    ClipRecorder,
+    HARD_LIMIT_EXTRA_MS,
     buildClipArgs,
     clipFileName,
     fetchStreamCounts,
@@ -10,6 +17,9 @@ import {
     normalizeClipConfig,
     redactUrl,
     selectClipsToDelete,
+    type ClipHooks,
+    type ClipOptions,
+    type ClipProcess,
 } from './clip';
 
 describe('clip => normalizeClipConfig', () => {
@@ -212,5 +222,312 @@ describe('clip => fetchStreamCounts', () => {
         let error: Error | undefined;
         await fetchStreamCounts(1984, ['S'], refused).catch(e => (error = e as Error));
         expect(error?.message).to.equal('connect ECONNREFUSED');
+    });
+});
+
+const flushAll = async (): Promise<void> => {
+    for (let i = 0; i < 20; i++) {
+        await new Promise(resolve => setImmediate(resolve));
+    }
+};
+
+/** A spawned ffmpeg that only moves when the test says so. Its last argument is the output file. */
+class FakeProcess extends EventEmitter implements ClipProcess {
+    public readonly stderr = new PassThrough();
+    public readonly signals: NodeJS.Signals[] = [];
+    public constructor(public readonly args: string[]) {
+        super();
+    }
+    public get output(): string {
+        return this.args[this.args.length - 1];
+    }
+    public async succeed(content = 'mp4 data'): Promise<void> {
+        await fs.writeFile(this.output, content);
+        this.emit('exit', 0, null);
+    }
+    public async fail(line: string, code = 1): Promise<void> {
+        await fs.writeFile(this.output, 'partial');
+        this.stderr.write(`${line}\n`);
+        await flushAll();
+        this.emit('exit', code, null);
+    }
+    public kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
+        this.signals.push(signal);
+        setImmediate(() => this.emit('exit', null, signal));
+        return true;
+    }
+}
+
+/** Timers that only fire when advance() passes their due time. */
+class FakeClock {
+    private time = 0;
+    private timers: { at: number; callback: () => void; id: number }[] = [];
+    private next = 1;
+    public setTimeout = (callback: () => void, ms: number): unknown => {
+        const id = this.next++;
+        this.timers.push({ at: this.time + ms, callback, id });
+        return id;
+    };
+    public clearTimeout = (id: unknown): void => {
+        this.timers = this.timers.filter(timer => timer.id !== id);
+    };
+    public async advance(ms: number): Promise<void> {
+        const end = this.time + ms;
+        for (;;) {
+            const due = this.timers.filter(timer => timer.at <= end).sort((a, b) => a.at - b.at)[0];
+            if (!due) {
+                break;
+            }
+            this.timers = this.timers.filter(timer => timer !== due);
+            this.time = due.at;
+            due.callback();
+            await flushAll();
+        }
+        this.time = end;
+    }
+}
+
+/** Waits for real work (file system calls run on the thread pool), so it counts time, not ticks. */
+const until = async (condition: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 1500;
+    while (!condition() && Date.now() < deadline) {
+        await new Promise(resolve => setImmediate(resolve));
+    }
+};
+
+interface Harness {
+    recorder: ClipRecorder;
+    clock: FakeClock;
+    spawned: FakeProcess[];
+    published: { serial: string; file: string }[];
+    warnings: string[];
+    infos: string[];
+    calls: string[];
+    dir: string;
+}
+
+const tempDirs: string[] = [];
+
+const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<ClipHooks> = {}): Promise<Harness> => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eusec-clip-'));
+    tempDirs.push(dir);
+    const clock = new FakeClock();
+    const spawned: FakeProcess[] = [];
+    const published: { serial: string; file: string }[] = [];
+    const warnings: string[] = [];
+    const infos: string[] = [];
+    const calls: string[] = [];
+    const recorder = new ClipRecorder(
+        {
+            streamName: serial => serial,
+            isStreaming: () => Promise.resolve(true),
+            startLivestream: serial => {
+                calls.push(`start ${serial}`);
+                return Promise.resolve(true);
+            },
+            stopLivestream: serial => {
+                calls.push(`stop ${serial}`);
+                return Promise.resolve();
+            },
+            streamCounts: names =>
+                Promise.resolve(Object.fromEntries(names.map(name => [name, { producers: 1, consumers: 0 }]))),
+            publish: (serial, file) => {
+                published.push({ serial, file });
+                return Promise.resolve();
+            },
+            spawn: (_command, args) => {
+                const child = new FakeProcess(args);
+                spawned.push(child);
+                return child;
+            },
+            setTimeout: clock.setTimeout,
+            clearTimeout: clock.clearTimeout,
+            now: () => new Date(2026, 11, 9, 7, 20, 18),
+            log: { debug: () => {}, info: message => infos.push(message), warn: message => warnings.push(message) },
+            ...hooks,
+        },
+        {
+            dir,
+            ffmpeg: 'ffmpeg',
+            rtspPort: 8554,
+            duration: 15,
+            keep: 10,
+            maxLivestreamDuration: 0,
+            onDemand: true,
+            ...options,
+        },
+    );
+    return { recorder, clock, spawned, published, warnings, infos, calls, dir };
+};
+
+describe('clip => ClipRecorder', () => {
+    afterEach(async () => {
+        for (const dir of tempDirs.splice(0)) {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    const serial = 'T84A1P1025022A63';
+    const finalFile = (dir: string): string => path.join(dir, serial, `${serial}_20261209-072018.mp4`);
+
+    it('should record, rename and publish the clip', async () => {
+        const h = await makeHarness();
+        const result = h.recorder.record(serial, 'personDetected');
+        await until(() => h.spawned.length === 1);
+        expect(h.spawned[0].args).to.include('rtsp://127.0.0.1:8554/T84A1P1025022A63');
+        expect(h.spawned[0].output).to.equal(`${finalFile(h.dir)}.part`);
+        expect(h.published).to.deep.equal([]);
+        await h.spawned[0].succeed();
+        expect(await result).to.equal(finalFile(h.dir));
+        expect(h.published).to.deep.equal([{ serial, file: finalFile(h.dir) }]);
+        expect(await fs.readFile(finalFile(h.dir), 'utf8')).to.equal('mp4 data');
+        expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([`${serial}_20261209-072018.mp4`]);
+        expect(h.warnings).to.deep.equal([]);
+    });
+
+    it('should ignore a trigger while a clip of the device runs', async () => {
+        const h = await makeHarness();
+        const first = h.recorder.record(serial, 'motionDetected');
+        await until(() => h.spawned.length === 1);
+        expect(h.recorder.isRecording(serial)).to.equal(true);
+        expect(await h.recorder.record(serial, 'personDetected')).to.equal(undefined);
+        expect(h.spawned.length).to.equal(1);
+        await h.spawned[0].succeed();
+        await first;
+        expect(h.recorder.isRecording(serial)).to.equal(false);
+    });
+
+    it('should record two devices at the same time', async () => {
+        const h = await makeHarness();
+        const a = h.recorder.record('A', 'x');
+        const b = h.recorder.record('B', 'x');
+        await until(() => h.spawned.length === 2);
+        await h.spawned[0].succeed();
+        await h.spawned[1].succeed();
+        expect((await a)?.endsWith('A_20261209-072018.mp4')).to.equal(true);
+        expect((await b)?.endsWith('B_20261209-072018.mp4')).to.equal(true);
+    });
+
+    it('should warn once with the redacted ffmpeg error and leave no partial file', async () => {
+        const h = await makeHarness({ username: 'u', password: 'secret' });
+        const result = h.recorder.record(serial, 'record_clip');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].fail('rtsp://u:secret@127.0.0.1:8554/T84A1P1025022A63: 404 Not Found');
+        expect(await result).to.equal(undefined);
+        expect(h.published).to.deep.equal([]);
+        expect(h.warnings).to.have.length(1);
+        expect(h.warnings[0]).to.contain('rtsp://***@127.0.0.1:8554');
+        expect(h.warnings[0]).to.not.contain('secret');
+        expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
+    });
+
+    it('should treat an empty output as a failure', async () => {
+        const h = await makeHarness();
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed('');
+        expect(await result).to.equal(undefined);
+        expect(h.warnings[0]).to.contain('empty');
+        expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
+    });
+
+    it('should treat a missing output as a failure', async () => {
+        const h = await makeHarness();
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        h.spawned[0].emit('exit', 0, null);
+        expect(await result).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
+    });
+
+    it('should treat a spawn error as a failure', async () => {
+        const h = await makeHarness();
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        h.spawned[0].emit('error', new Error('spawn ffmpeg ENOENT'));
+        h.spawned[0].emit('exit', null, null);
+        expect(await result).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
+        expect(h.warnings[0]).to.contain('ENOENT');
+    });
+
+    it('should stop a hanging ffmpeg after the duration plus the hard limit', async () => {
+        const h = await makeHarness({ duration: 15 });
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.clock.advance(15000 + HARD_LIMIT_EXTRA_MS - 1);
+        expect(h.spawned[0].signals).to.deep.equal([]);
+        await h.clock.advance(1);
+        expect(h.spawned[0].signals).to.deep.equal(['SIGTERM']);
+        expect(await result).to.equal(undefined);
+        expect(h.warnings[0]).to.contain('did not finish within 30 seconds');
+    });
+
+    it('should shorten the clip to the maximum livestream duration', async () => {
+        const h = await makeHarness({ duration: 30, maxLivestreamDuration: 20 });
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        const args = h.spawned[0].args;
+        expect(args[args.indexOf('-t') + 1]).to.equal('20');
+        expect(h.infos.some(line => line.includes('shortened to 20 seconds'))).to.equal(true);
+        await h.spawned[0].succeed();
+        await result;
+    });
+
+    it('should not shorten the clip when the maximum livestream duration is off or longer', async () => {
+        for (const max of [0, 15, 120]) {
+            const h = await makeHarness({ duration: 15, maxLivestreamDuration: max });
+            const result = h.recorder.record(serial, 'x');
+            await until(() => h.spawned.length === 1);
+            const args = h.spawned[0].args;
+            expect(args[args.indexOf('-t') + 1], String(max)).to.equal('15');
+            await h.spawned[0].succeed();
+            await result;
+        }
+    });
+
+    it('should keep the newest clips and delete leftover partial files', async () => {
+        const h = await makeHarness({ keep: 2 });
+        const folder = path.join(h.dir, serial);
+        await fs.mkdir(folder, { recursive: true });
+        for (const name of [
+            `${serial}_20261208-070000.mp4`,
+            `${serial}_20261208-080000.mp4`,
+            `${serial}_20261208-090000.mp4.part`,
+            'readme.txt',
+        ]) {
+            await fs.writeFile(path.join(folder, name), 'x');
+        }
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await result;
+        expect((await fs.readdir(folder)).sort()).to.deep.equal([
+            `${serial}_20261208-080000.mp4`,
+            `${serial}_20261209-072018.mp4`,
+            'readme.txt',
+        ]);
+    });
+
+    it('should kill running ffmpeg processes on close, publish nothing and remove the partial file', async () => {
+        const h = await makeHarness();
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await fs.writeFile(h.spawned[0].output, 'partial');
+        h.recorder.close();
+        expect(h.spawned[0].signals).to.deep.equal(['SIGTERM']);
+        expect(await result).to.equal(undefined);
+        expect(h.published).to.deep.equal([]);
+        expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
+        expect(await h.recorder.record(serial, 'x')).to.equal(undefined);
+        expect(h.spawned.length).to.equal(1);
+    });
+
+    it('should warn when the clip folder cannot be created', async () => {
+        const h = await makeHarness();
+        await fs.writeFile(path.join(h.dir, serial), 'a file where the folder should be');
+        expect(await h.recorder.record(serial, 'x')).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
+        expect(h.spawned).to.have.length(0);
     });
 });

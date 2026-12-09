@@ -1,3 +1,7 @@
+import { spawn as nodeSpawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
 /**
  * Event clips: a few seconds of a camera's livestream, recorded by ffmpeg from go2rtc after a
  * detection or on request, so a script can send them on (e.g. with the telegram adapter).
@@ -176,3 +180,225 @@ export const fetchStreamCounts = async (
     }
     return result;
 };
+
+/** How long a clip waits for go2rtc to list a producer of the device's stream. */
+export const PRODUCER_WAIT_MS = 20000;
+export const PRODUCER_POLL_MS = 250;
+/**
+ * go2rtc leaves a consumer attached and silent when the producer ends, so ffmpeg can wait forever
+ * for data that never comes. A clip that is not done this long after its duration is given up.
+ */
+export const HARD_LIMIT_EXTRA_MS = 15000;
+/** Time for go2rtc to drop ffmpeg from its consumers before the recorder asks who still watches. */
+export const CONSUMER_SETTLE_MS = 1000;
+
+export interface ClipProcess {
+    readonly stderr: NodeJS.ReadableStream | null;
+    on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+    on(event: 'error', listener: (error: Error) => void): this;
+    kill(signal?: NodeJS.Signals): boolean;
+}
+
+export interface ClipOptions {
+    /** Folder that holds one sub folder of clips per device. */
+    dir: string;
+    ffmpeg: string;
+    rtspPort: number;
+    username?: string;
+    password?: string;
+    /** Seconds, already validated by normalizeClipConfig(). */
+    duration: number;
+    keep: number;
+    /** maxLivestreamDuration of the instance in seconds, 0 for unlimited. */
+    maxLivestreamDuration: number;
+    /** Livestreams start when go2rtc is asked for them (livestreamOnDemand). */
+    onDemand: boolean;
+}
+
+export interface ClipHooks {
+    /** go2rtc stream to record, the compatibility stream for devices that have one. */
+    streamName: (serial: string) => string;
+    isStreaming: (serial: string) => Promise<boolean>;
+    /** Starts the livestream like start_stream; false if it was refused (and logged). */
+    startLivestream: (serial: string) => Promise<boolean>;
+    stopLivestream: (serial: string) => Promise<void>;
+    streamCounts: (names: string[]) => Promise<Record<string, StreamCounts>>;
+    /** Makes a finished clip known, i.e. writes clip_path. */
+    publish: (serial: string, file: string) => Promise<void>;
+    spawn?: (command: string, args: string[]) => ClipProcess;
+    setTimeout?: (callback: () => void, ms: number) => unknown;
+    clearTimeout?: (timer: unknown) => void;
+    now?: () => Date;
+    log: {
+        debug: (message: string) => void;
+        info: (message: string) => void;
+        warn: (message: string) => void;
+    };
+}
+
+const defaultSpawn = (command: string, args: string[]): ClipProcess =>
+    nodeSpawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+
+/**
+ * Records clips, at most one per device at a time. A failed clip logs one warning and leaves
+ * neither a partial file nor a changed clip_path.
+ */
+export class ClipRecorder {
+    private readonly running = new Map<string, Promise<string | undefined>>();
+    private readonly processes = new Set<ClipProcess>();
+    private closed = false;
+
+    public constructor(
+        private readonly hooks: ClipHooks,
+        private readonly options: ClipOptions,
+    ) {}
+
+    /**
+     * Records a clip of a device.
+     *
+     * @param serial Serial number of the device
+     * @param reason What triggered the clip, for the log
+     * @returns The absolute path of the clip, undefined if none was recorded
+     */
+    public record(serial: string, reason: string): Promise<string | undefined> {
+        if (this.closed) {
+            return Promise.resolve(undefined);
+        }
+        if (this.running.has(serial)) {
+            this.hooks.log.debug(`Clip of device ${serial} is already being recorded, ${reason} ignored`);
+            return Promise.resolve(undefined);
+        }
+        const job = this.run(serial, reason).finally(() => this.running.delete(serial));
+        this.running.set(serial, job);
+        return job;
+    }
+
+    public isRecording(serial: string): boolean {
+        return this.running.has(serial);
+    }
+
+    /** Ends every running recording without waiting for it; called on unload. */
+    public close(): void {
+        this.closed = true;
+        for (const child of this.processes) {
+            child.kill('SIGTERM');
+        }
+    }
+
+    private setTimer(callback: () => void, ms: number): unknown {
+        return (this.hooks.setTimeout ?? setTimeout)(callback, ms);
+    }
+
+    private clearTimer(timer: unknown): void {
+        (this.hooks.clearTimeout ?? (t => clearTimeout(t as NodeJS.Timeout)))(timer);
+    }
+
+    private delay(ms: number): Promise<void> {
+        return new Promise(resolve => this.setTimer(resolve, ms));
+    }
+
+    private async run(serial: string, reason: string): Promise<string | undefined> {
+        const { hooks, options } = this;
+        let duration = options.duration;
+        let part: string | undefined;
+        try {
+            if (options.maxLivestreamDuration > 0 && options.maxLivestreamDuration < duration) {
+                hooks.log.info(
+                    `Clip of device ${serial} shortened to ${options.maxLivestreamDuration} seconds, the maximum livestream duration`,
+                );
+                duration = options.maxLivestreamDuration;
+            }
+            const folder = path.join(options.dir, serial);
+            await fs.mkdir(folder, { recursive: true });
+            const file = path.join(folder, clipFileName(serial, (hooks.now ?? (() => new Date()))()));
+            part = `${file}.part`;
+            await this.runFfmpeg(
+                buildClipArgs({
+                    rtspPort: options.rtspPort,
+                    stream: hooks.streamName(serial),
+                    username: options.username,
+                    password: options.password,
+                    duration,
+                    output: part,
+                }),
+                duration,
+            );
+            if ((await fs.stat(part)).size === 0) {
+                throw new Error('ffmpeg wrote an empty file');
+            }
+            await fs.rename(part, file);
+            part = undefined;
+            await hooks.publish(serial, file);
+            hooks.log.info(`Clip of device ${serial} saved to ${file} (${reason})`);
+            await this.cleanUp(serial, folder);
+            return file;
+        } catch (error) {
+            hooks.log.warn(`Clip of device ${serial} failed: ${redactUrl((error as Error).message)}`);
+            if (part) {
+                await fs.unlink(part).catch(() => undefined);
+            }
+            return undefined;
+        }
+    }
+
+    private runFfmpeg(args: string[], duration: number): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const child = (this.hooks.spawn ?? defaultSpawn)(this.options.ffmpeg, args);
+            this.processes.add(child);
+            const limit = duration * 1000 + HARD_LIMIT_EXTRA_MS;
+            let lastLine = '';
+            let timedOut = false;
+            let settled = false;
+            child.stderr?.on('data', (chunk: Buffer) => {
+                const lines = chunk
+                    .toString()
+                    .split(/\r?\n/)
+                    .filter(line => line.trim() !== '');
+                if (lines.length > 0) {
+                    lastLine = lines[lines.length - 1];
+                }
+            });
+            const timer = this.setTimer(() => {
+                timedOut = true;
+                child.kill('SIGTERM');
+            }, limit);
+            const done = (error?: Error): void => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                this.clearTimer(timer);
+                this.processes.delete(child);
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve();
+                }
+            };
+            child.on('error', error => done(error));
+            child.on('exit', (code, signal) => {
+                if (code === 0 && !timedOut && !this.closed) {
+                    done();
+                } else if (timedOut) {
+                    done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
+                } else if (this.closed) {
+                    done(new Error('the adapter is stopping'));
+                } else {
+                    done(new Error(`ffmpeg ended with ${code ?? signal}${lastLine ? `: ${lastLine}` : ''}`));
+                }
+            });
+        });
+    }
+
+    private async cleanUp(serial: string, folder: string): Promise<void> {
+        try {
+            for (const name of selectClipsToDelete(await fs.readdir(folder), serial, this.options.keep)) {
+                await fs.unlink(path.join(folder, name)).catch((error: Error) => {
+                    this.hooks.log.debug(`Cannot delete old clip ${name}: ${error.message}`);
+                });
+            }
+        } catch (error) {
+            this.hooks.log.debug(`Cannot clean up the clips of device ${serial}: ${(error as Error).message}`);
+        }
+    }
+}
