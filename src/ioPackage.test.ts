@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { CLIP_DURATION, CLIP_KEEP } from './lib/clip';
+import { DEVICE_CHOICES_COMMAND, parseDeviceChoiceRequest } from './lib/deviceChoices';
 
 describe('io-package.json', () => {
     const ioPackage = JSON.parse(readFileSync(join(__dirname, '..', 'io-package.json'), 'utf-8'));
@@ -30,8 +31,24 @@ describe('io-package.json', () => {
     it('should offer the clip settings in admin within the limits the runtime enforces', () => {
         const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
         const items = config.items.clipsTab.items;
-        expect(items.clipDevices.type).to.equal('chips');
         expect(items.clipDuration).to.include({ type: 'number', min: CLIP_DURATION.min, max: CLIP_DURATION.max });
         expect(items.clipKeep).to.include({ type: 'number', min: CLIP_KEEP.min, max: CLIP_KEEP.max });
+    });
+
+    it('should let admin pick every serial number list from the devices the instance knows', () => {
+        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const fields: Record<string, unknown> = {};
+        for (const tab of Object.values<{ items?: Record<string, unknown> }>(config.items)) {
+            Object.assign(fields, tab.items);
+        }
+        for (const field of ['keepConnectedStations', 'excludedDevices', 'compatStreamDevices', 'clipDevices']) {
+            expect(fields[field], field).to.deep.include({
+                type: 'selectSendTo',
+                command: DEVICE_CHOICES_COMMAND,
+                multiple: true,
+                data: { field },
+            });
+            expect(parseDeviceChoiceRequest({ field }), field).to.not.equal(undefined);
+        }
     });
 });

@@ -86,6 +86,13 @@ import {
 import { createVideoFilter, streamToGo2rtc } from './lib/video';
 import { OnDemandStreams, startUntilDelivered } from './lib/ondemand';
 import { ClipRecorder, fetchStreamCounts, isClipTrigger, normalizeClipConfig, type ClipConfig } from './lib/clip';
+import {
+    buildSerialOptions,
+    DEVICE_CHOICES_COMMAND,
+    parseDeviceChoiceRequest,
+    type DeviceChoice,
+    type DeviceChoiceKind,
+} from './lib/deviceChoices';
 import { GO2RTC_VERSION, provideGo2rtc } from './lib/go2rtcBinary';
 import { parseTalkbackSource, pipeToTalkback, talkbackFfmpegArgs, waitForDeviceEvent } from './lib/talkback';
 import { registerUsedResource } from './lib/usedResources';
@@ -938,12 +945,52 @@ export class euSec extends Adapter {
             }
             return;
         }
+        if (typeof obj === 'object' && obj.command === DEVICE_CHOICES_COMMAND) {
+            const request = parseDeviceChoiceRequest(obj.message);
+            const result = request
+                ? buildSerialOptions(await this.collectDeviceChoices(request.kind), this.config[request.field])
+                : [];
+            if (obj.callback) {
+                this.sendTo(obj.from, obj.command, result, obj.callback);
+            }
+            return;
+        }
         if (typeof obj === 'object' && obj.message) {
             const response = await handleMessage(this.eufy, obj.command, obj.message, this.log);
             if (obj.callback) {
                 this.sendTo(obj.from, obj.command, response, obj.callback);
             }
         }
+    }
+
+    /**
+     * Collects the devices and stations admin offers for a list of serial numbers.
+     *
+     * @param kind Devices with a livestream, stations, or both devices and stations
+     * @returns The choices, empty while the adapter is not connected to eufy
+     */
+    private async collectDeviceChoices(kind: DeviceChoiceKind): Promise<DeviceChoice[]> {
+        if (!this.eufy) {
+            return [];
+        }
+        const choices: DeviceChoice[] = [];
+        try {
+            if (kind !== 'station') {
+                for (const device of await this.eufy.getDevices()) {
+                    if (kind === 'any' || device.hasCommand(CommandName.DeviceStartLivestream)) {
+                        choices.push({ serial: device.getSerial(), name: device.getName(), model: device.getModel() });
+                    }
+                }
+            }
+            if (kind !== 'livestream') {
+                for (const station of await this.eufy.getStations()) {
+                    choices.push({ serial: station.getSerial(), name: station.getName(), model: station.getModel() });
+                }
+            }
+        } catch (error) {
+            this.logger.debug('Device choices - Error', error);
+        }
+        return choices;
     }
 
     /**
