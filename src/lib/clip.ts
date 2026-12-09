@@ -189,6 +189,11 @@ export const PRODUCER_POLL_MS = 250;
  * for data that never comes. A clip that is not done this long after its duration is given up.
  */
 export const HARD_LIMIT_EXTRA_MS = 15000;
+/**
+ * Seconds a livestream runs before ffmpeg records its first frame (producer poll, spawn, RTSP
+ * handshake, keyframe). The adapter counts maxLivestreamDuration from the first picture.
+ */
+export const CLIP_START_MARGIN_S = 3;
 /** Time for go2rtc to drop ffmpeg from its consumers before the recorder asks who still watches. */
 export const CONSUMER_SETTLE_MS = 1000;
 
@@ -323,11 +328,14 @@ export class ClipRecorder {
                 }
                 await this.waitForProducer(serial);
             }
-            if (options.maxLivestreamDuration > 0 && options.maxLivestreamDuration < duration) {
+            // Known limit: the margin counts from the clip's own start. A clip of a livestream that
+            // somebody else started a while ago can still end early, at that livestream's maximum.
+            const usable = options.maxLivestreamDuration - CLIP_START_MARGIN_S;
+            if (options.maxLivestreamDuration > 0 && usable < duration) {
+                duration = Math.max(1, usable);
                 hooks.log.info(
-                    `Clip of device ${serial} shortened to ${options.maxLivestreamDuration} seconds, the maximum livestream duration`,
+                    `Clip of device ${serial} shortened to ${duration} seconds, the maximum livestream duration`,
                 );
-                duration = options.maxLivestreamDuration;
             }
             const folder = path.join(options.dir, serial);
             await fs.mkdir(folder, { recursive: true });

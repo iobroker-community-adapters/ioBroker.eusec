@@ -9,6 +9,7 @@ import { expect } from 'chai';
 import {
     CLIP_DURATION,
     CLIP_KEEP,
+    CLIP_START_MARGIN_S,
     ClipRecorder,
     CONSUMER_SETTLE_MS,
     HARD_LIMIT_EXTRA_MS,
@@ -557,24 +558,42 @@ describe('clip => ClipRecorder', () => {
         expect(h.warnings[0]).to.contain('did not finish within 30 seconds');
     });
 
-    it('should shorten the clip to the maximum livestream duration', async () => {
-        const h = await makeHarness({ duration: 30, maxLivestreamDuration: 20 });
-        const result = h.recorder.record(serial, 'x');
-        await until(() => h.spawned.length === 1);
-        const args = h.spawned[0].args;
-        expect(args[args.indexOf('-t') + 1]).to.equal('20');
-        expect(h.infos.some(line => line.includes('shortened to 20 seconds'))).to.equal(true);
-        await h.spawned[0].succeed();
-        await result;
+    it('should shorten the clip to end before the maximum livestream duration', async () => {
+        // [clip length, maximum livestream duration, recorded length]; the livestream counts from
+        // its first picture, ffmpeg connects a few seconds later.
+        const cases = [
+            [30, 20, 20 - CLIP_START_MARGIN_S],
+            [15, 15, 15 - CLIP_START_MARGIN_S],
+            [15, 15 + CLIP_START_MARGIN_S - 1, 14],
+            [15, CLIP_START_MARGIN_S + 1, 1],
+            [15, CLIP_START_MARGIN_S, 1],
+            [15, 1, 1],
+        ];
+        for (const onDemand of [true, false]) {
+            for (const [duration, max, expected] of cases) {
+                const label = `${duration}/${max} on demand ${onDemand}`;
+                const h = await makeHarness({ duration, maxLivestreamDuration: max, onDemand });
+                const result = h.recorder.record(serial, 'x');
+                await until(() => h.spawned.length === 1);
+                const args = h.spawned[0].args;
+                expect(args[args.indexOf('-t') + 1], label).to.equal(String(expected));
+                expect(h.infos, label).to.deep.equal([
+                    `Clip of device ${serial} shortened to ${expected} seconds, the maximum livestream duration`,
+                ]);
+                await h.spawned[0].succeed();
+                expect(await result, label).to.not.equal(undefined);
+            }
+        }
     });
 
-    it('should not shorten the clip when the maximum livestream duration is off or longer', async () => {
-        for (const max of [0, 15, 120]) {
+    it('should not shorten the clip when the maximum livestream duration is off or long enough', async () => {
+        for (const max of [0, 15 + CLIP_START_MARGIN_S, 120]) {
             const h = await makeHarness({ duration: 15, maxLivestreamDuration: max });
             const result = h.recorder.record(serial, 'x');
             await until(() => h.spawned.length === 1);
             const args = h.spawned[0].args;
             expect(args[args.indexOf('-t') + 1], String(max)).to.equal('15');
+            expect(h.infos.filter(line => line.includes('shortened')), String(max)).to.deep.equal([]);
             await h.spawned[0].succeed();
             await result;
         }
