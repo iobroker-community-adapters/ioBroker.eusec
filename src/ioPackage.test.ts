@@ -26,4 +26,12 @@ describe('io-package.json', () => {
         expect(ioPackage.native.clipDuration).to.equal(CLIP_DURATION.default);
         expect(ioPackage.native.clipKeep).to.equal(CLIP_KEEP.default);
     });
+
+    it('should offer the clip settings in admin within the limits the runtime enforces', () => {
+        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const items = config.items.clipsTab.items;
+        expect(items.clipDevices.type).to.equal('chips');
+        expect(items.clipDuration).to.include({ type: 'number', min: CLIP_DURATION.min, max: CLIP_DURATION.max });
+        expect(items.clipKeep).to.include({ type: 'number', min: CLIP_KEEP.min, max: CLIP_KEEP.max });
+    });
 });

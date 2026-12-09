@@ -63,6 +63,9 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+- (typhosj) Event clips: after a detection, the adapter can record a few seconds of the livestream as an MP4 file and write its path into the new state clip_path, for example to send the clip with the telegram adapter. The new state record_clip starts a clip on request. Configured in the new tab "Event clips" (requested in the forum)
+
 ### 3.6.6 (2026-12-05)
 - (@GermanBluefox) The ports of go2rtc are reported to js-controller 8, which warns when a port is used twice
 - (typhosj) When the Eufy cloud suddenly stops listing the cameras for a saved login, the adapter now logs in again by itself and leaves a warning in the log (reported in the forum)

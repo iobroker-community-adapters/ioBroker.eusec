@@ -1302,6 +1302,64 @@
                 }
             }
         },
+        "clipsTab": {
+            "type": "panel",
+            "label": "Event clips",
+            "items": {
+                "_clipsInfo": {
+                    "type": "staticText",
+                    "text": "clipsInfo",
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12
+                },
+                "clipDevices": {
+                    "newLine": true,
+                    "type": "chips",
+                    "label": "Devices that record a clip on every detection",
+                    "help": "Serial numbers. The state record_clip starts a clip on every camera, listed or not.",
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 6,
+                    "xl": 6
+                },
+                "clipDuration": {
+                    "newLine": true,
+                    "type": "number",
+                    "label": "Clip length",
+                    "min": 5,
+                    "max": 60,
+                    "step": 1,
+                    "unit": "s",
+                    "validator": "data.clipDuration >= 5 && data.clipDuration <= 60",
+                    "validatorErrorText": "Between 5 and 60 seconds",
+                    "validatorNoSaveOnError": true,
+                    "xs": 12,
+                    "sm": 6,
+                    "md": 4,
+                    "lg": 3,
+                    "xl": 3
+                },
+                "clipKeep": {
+                    "type": "number",
+                    "label": "Clips kept per device",
+                    "min": 1,
+                    "max": 100,
+                    "step": 1,
+                    "validator": "data.clipKeep >= 1 && data.clipKeep <= 100",
+                    "validatorErrorText": "Between 1 and 100",
+                    "validatorNoSaveOnError": true,
+                    "xs": 12,
+                    "sm": 6,
+                    "md": 4,
+                    "lg": 3,
+                    "xl": 3
+                }
+            }
+        },
         "streamsTab": {
             "type": "panel",
             "label": "Streams",

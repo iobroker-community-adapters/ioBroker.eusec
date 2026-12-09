@@ -53,6 +53,39 @@ See below for more configuration parameters.
   | RTSP password | go2rtc RTSP password setting |
   | Devices with a compatibility stream | Serial numbers of cameras whose livestream is re-encoded to 720p H.264 before it reaches the player, for old WebViews, kiosk tablets and hardware decoders that cannot handle the resolution the camera sends. The states `livestream` and `livestream_rtsp` of such a camera point at the transcoded stream `<serial>_compat`, the untouched stream stays available under `<serial>`. Transcoding costs CPU on the ioBroker host while the stream is watched. go2rtc gives up a compatibility stream that delivers nothing for 30 seconds, so a camera that needs more than about 20 seconds to start its livestream fails the first attempt; opening the stream again within ten seconds then works, because the livestream is still running. Without access to GitHub the adapter falls back to go2rtc 1.9.4, which gives up on a camera after 5 seconds already. |
 
+## Event clips
+
+After a detection, the adapter records a few seconds of the camera's livestream as an MP4 file and
+writes its path into the state `clip_path` of the device. A script can then send the clip, for
+example with the telegram adapter. Clips need go2rtc.
+
+- **Devices that record a clip on every detection:** serial numbers of the cameras that record
+  automatically on every detection (motion, person, pet, sound, ringing, …). Which detections a
+  camera reports is set in the eufy app.
+- **Clip length:** 5 to 60 seconds, default 15.
+- **Clips kept per device:** 1 to 100, default 10. Older clips are deleted.
+
+Writing the state `record_clip` of a camera starts a clip at once, whether the camera is listed or
+not. The clips are stored in `iobroker-data/eusec.<instance>/clips/<serial>/`.
+
+The clip starts when the livestream is up, about 1 to 3 seconds after the detection, so the moment
+of the detection itself is not in it. A camera with a compatibility stream records that stream
+(720p H.264). If the maximum livestream duration is shorter than the clip length, the clip is
+shortened to it.
+
+`clip_path` changes only when a clip is complete. Example script for the telegram adapter:
+
+```js
+on({ id: 'eusec.0.T8XXXXXXXXXXXXXX.cameras.T8YYYYYYYYYYYYYY.clip_path', change: 'ne' }, obj => {
+    if (obj.state.val) {
+        sendTo('telegram.0', 'send', { text: obj.state.val, caption: 'Motion at the front door' });
+    }
+});
+```
+
+The ID is `eusec.<instance>.<station serial>.cameras.<camera serial>.clip_path`; copy it from the
+objects view.
+
 ## Streams
 
   The tab "Streams" lists every device with a livestream: name, model, serial number and station, the player URL to open and the RTSP URL. A device with a compatibility stream also gets a link to the untouched stream. Below the table the tab says whether opening a URL starts the livestream and which address the URLs use when no host name is configured.
