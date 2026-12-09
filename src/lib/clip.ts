@@ -137,3 +137,42 @@ export const selectClipsToDelete = (names: string[], serial: string, keep: numbe
     const clips = own.filter(name => name.endsWith('.mp4')).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
     return [...own.filter(name => name.endsWith('.part')), ...clips.slice(keep)];
 };
+
+export interface StreamCounts {
+    producers: number;
+    consumers: number;
+}
+
+/**
+ * Producers and consumers of go2rtc streams, from its unauthenticated API on the loopback interface.
+ *
+ * @param apiPort API port of go2rtc
+ * @param names Stream names to report
+ * @param fetchImpl fetch, replaceable in tests
+ * @returns Counts per requested name; a stream go2rtc does not list counts as idle
+ */
+export const fetchStreamCounts = async (
+    apiPort: number,
+    names: string[],
+    fetchImpl: typeof fetch = fetch,
+): Promise<Record<string, StreamCounts>> => {
+    const response = await fetchImpl(`http://127.0.0.1:${apiPort}/api/streams`, {
+        signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) {
+        throw new Error(`go2rtc answered ${response.status}`);
+    }
+    const body = (await response.json()) as Record<
+        string,
+        { producers?: unknown[] | null; consumers?: unknown[] | null } | null
+    > | null;
+    const result: Record<string, StreamCounts> = {};
+    for (const name of names) {
+        const stream = body?.[name];
+        result[name] = {
+            producers: Array.isArray(stream?.producers) ? stream.producers.length : 0,
+            consumers: Array.isArray(stream?.consumers) ? stream.consumers.length : 0,
+        };
+    }
+    return result;
+};

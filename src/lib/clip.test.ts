@@ -5,6 +5,7 @@ import {
     CLIP_KEEP,
     buildClipArgs,
     clipFileName,
+    fetchStreamCounts,
     isClipTrigger,
     normalizeClipConfig,
     redactUrl,
@@ -170,5 +171,46 @@ describe('clip => selectClipsToDelete', () => {
     it('should not touch files of other devices or other files', () => {
         const names = ['OTHER_20261209-070000.mp4', 'notes.txt', 'S_latest.mp4', clip(1), clip(2)];
         expect(selectClipsToDelete(names, 'S', 1)).to.deep.equal([clip(1)]);
+    });
+});
+
+describe('clip => fetchStreamCounts', () => {
+    const answer =
+        (body: unknown, status = 200): typeof fetch =>
+        (input: unknown) => {
+            expect(String(input)).to.equal('http://127.0.0.1:1984/api/streams');
+            return Promise.resolve(new Response(JSON.stringify(body), { status }));
+        };
+
+    it('should count producers and consumers of the named streams', async () => {
+        const body = {
+            S: { producers: [{}], consumers: [{}, {}] },
+            S_compat: { producers: [], consumers: null },
+            OTHER: { producers: [{}], consumers: [{}] },
+        };
+        expect(await fetchStreamCounts(1984, ['S', 'S_compat'], answer(body))).to.deep.equal({
+            S: { producers: 1, consumers: 2 },
+            S_compat: { producers: 0, consumers: 0 },
+        });
+    });
+
+    it('should count a stream go2rtc does not list as idle', async () => {
+        expect(await fetchStreamCounts(1984, ['S'], answer({}))).to.deep.equal({ S: { producers: 0, consumers: 0 } });
+        expect(await fetchStreamCounts(1984, ['S'], answer({ S: null }))).to.deep.equal({
+            S: { producers: 0, consumers: 0 },
+        });
+    });
+
+    it('should reject when go2rtc answers with an error', async () => {
+        let error: Error | undefined;
+        await fetchStreamCounts(1984, ['S'], answer({}, 500)).catch(e => (error = e as Error));
+        expect(error?.message).to.equal('go2rtc answered 500');
+    });
+
+    it('should reject when go2rtc does not answer', async () => {
+        const refused: typeof fetch = () => Promise.reject(new Error('connect ECONNREFUSED'));
+        let error: Error | undefined;
+        await fetchStreamCounts(1984, ['S'], refused).catch(e => (error = e as Error));
+        expect(error?.message).to.equal('connect ECONNREFUSED');
     });
 });
