@@ -593,9 +593,7 @@ export class euSec extends Adapter {
                     {
                         dir: path.join(getAbsoluteInstanceDataDir(this), 'clips'),
                         ffmpeg: pathToFfmpeg || 'ffmpeg',
-                        rtspPort: Number(this.config.go2rtc_rtsp_port),
-                        username: this.config.go2rtc_rtsp_username,
-                        password: this.config.go2rtc_rtsp_password,
+                        apiPort: Number(this.config.go2rtc_api_port),
                         duration: this.clipConfig.duration,
                         keep: this.clipConfig.keep,
                         maxLivestreamDuration: Number(this.config.maxLivestreamDuration) || 0,

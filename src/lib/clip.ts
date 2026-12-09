@@ -74,38 +74,31 @@ export const clipFileName = (serial: string, date: Date): string =>
     )}${pad(date.getSeconds())}.mp4`;
 
 /**
- * ffmpeg arguments that record a clip from go2rtc's RTSP server. Video is copied; audio is
- * converted to AAC so that a camera sending PCMA still gives a playable MP4.
+ * ffmpeg arguments that record a clip from go2rtc's MP4 output. go2rtc starts that output at a
+ * video keyframe and drops the audio before it, so a clip of a livestream that is already running
+ * starts with picture and sound together; over RTSP it began with seconds of sound only. The API
+ * listens without a login, so the URL carries no credentials. Video is copied; audio is converted
+ * to AAC.
  *
- * @param input RTSP port and credentials of go2rtc, stream name, length and output file
- * @param input.rtspPort RTSP port of go2rtc
+ * @param input API port of go2rtc, stream name, length and output file
+ * @param input.apiPort API port of go2rtc
  * @param input.stream Stream name in go2rtc
- * @param input.username Optional RTSP user, used only together with the password
- * @param input.password Optional RTSP password
  * @param input.duration Clip length in seconds
  * @param input.output Output file path
  * @returns Arguments for spawn()
  */
 export const buildClipArgs = (input: {
-    rtspPort: number;
+    apiPort: number;
     stream: string;
-    username?: string;
-    password?: string;
     duration: number;
     output: string;
 }): string[] => {
-    const auth =
-        input.username && input.password
-            ? `${encodeURIComponent(input.username)}:${encodeURIComponent(input.password)}@`
-            : '';
     return [
         '-hide_banner',
         '-loglevel',
         'error',
-        '-rtsp_transport',
-        'tcp',
         '-i',
-        `rtsp://${auth}127.0.0.1:${input.rtspPort}/${input.stream}`,
+        `http://127.0.0.1:${input.apiPort}/api/stream.mp4?src=${encodeURIComponent(input.stream)}`,
         '-t',
         String(input.duration),
         '-c:v',
@@ -120,14 +113,6 @@ export const buildClipArgs = (input: {
         input.output,
     ];
 };
-
-/**
- * Hides the credentials of RTSP URLs, for log lines and error texts.
- *
- * @param text Any text, e.g. an ffmpeg error line
- * @returns The text with "rtsp://user:pass@" replaced by "rtsp://***@"
- */
-export const redactUrl = (text: string): string => text.replace(/rtsp:\/\/[^@\s/]+@/g, 'rtsp://***@');
 
 /**
  * Files to delete from a device's clip folder: clips beyond the newest `keep`, and partial files
@@ -213,9 +198,8 @@ export interface ClipOptions {
     /** Folder that holds one sub folder of clips per device. */
     dir: string;
     ffmpeg: string;
-    rtspPort: number;
-    username?: string;
-    password?: string;
+    /** API port of go2rtc. */
+    apiPort: number;
     /** Seconds, already validated by normalizeClipConfig(). */
     duration: number;
     keep: number;
@@ -351,10 +335,8 @@ export class ClipRecorder {
             }
             await this.runFfmpeg(
                 buildClipArgs({
-                    rtspPort: options.rtspPort,
+                    apiPort: options.apiPort,
                     stream: hooks.streamName(serial),
-                    username: options.username,
-                    password: options.password,
                     duration,
                     output: part,
                 }),
@@ -370,7 +352,7 @@ export class ClipRecorder {
             await this.cleanUp(serial, folder);
             return file;
         } catch (error) {
-            const message = `Clip of device ${serial} failed: ${redactUrl((error as Error).message)}`;
+            const message = `Clip of device ${serial} failed: ${(error as Error).message}`;
             // A clip ended by the adapter's stop is no fault worth a warning.
             if (this.closed) {
                 hooks.log.debug(message);
@@ -459,7 +441,7 @@ export class ClipRecorder {
             let timedOut = false;
             let settled = false;
             child.stderr?.on('data', (chunk: Buffer) => {
-                // A line can arrive in several chunks; keep the unfinished part so redactUrl sees whole URLs.
+                // A line can arrive in several chunks; keep the unfinished part so the warning gets the whole line.
                 const lines = (pending + chunk.toString()).split(/\r?\n/);
                 pending = lines.pop() ?? '';
                 for (const line of lines) {

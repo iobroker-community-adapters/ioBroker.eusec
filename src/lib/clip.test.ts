@@ -20,7 +20,6 @@ import {
     fetchStreamCounts,
     isClipTrigger,
     normalizeClipConfig,
-    redactUrl,
     selectClipsToDelete,
     type ClipHooks,
     type ClipOptions,
@@ -110,17 +109,17 @@ describe('clip => clipFileName', () => {
 });
 
 describe('clip => buildClipArgs', () => {
-    const base = { rtspPort: 8554, stream: 'T84A1P1025022A63', duration: 15, output: '/data/c.mp4.part' };
+    const base = { apiPort: 1984, stream: 'T84A1P1025022A63', duration: 15, output: '/data/c.mp4.part' };
 
-    it('should read the go2rtc RTSP stream and write a fast-start MP4', () => {
+    // go2rtc's MP4 output starts the video at a keyframe and drops the audio before it. Over RTSP a
+    // clip of a running livestream began with up to two seconds of sound and no picture.
+    it('should read the MP4 output of go2rtc and write a fast-start MP4', () => {
         expect(buildClipArgs(base)).to.deep.equal([
             '-hide_banner',
             '-loglevel',
             'error',
-            '-rtsp_transport',
-            'tcp',
             '-i',
-            'rtsp://127.0.0.1:8554/T84A1P1025022A63',
+            'http://127.0.0.1:1984/api/stream.mp4?src=T84A1P1025022A63',
             '-t',
             '15',
             '-c:v',
@@ -136,32 +135,13 @@ describe('clip => buildClipArgs', () => {
         ]);
     });
 
-    it('should use the compatibility stream name it is given', () => {
+    it('should use the compatibility stream name it is given, URL-encoded', () => {
         expect(buildClipArgs({ ...base, stream: 'T84A1P1025022A63_compat' })).to.include(
-            'rtsp://127.0.0.1:8554/T84A1P1025022A63_compat',
+            'http://127.0.0.1:1984/api/stream.mp4?src=T84A1P1025022A63_compat',
         );
-    });
-
-    it('should add credentials only when both are set, URL-encoded', () => {
-        expect(buildClipArgs({ ...base, username: 'user', password: '' })).to.include(
-            'rtsp://127.0.0.1:8554/T84A1P1025022A63',
+        expect(buildClipArgs({ ...base, stream: 'a&b c' })).to.include(
+            'http://127.0.0.1:1984/api/stream.mp4?src=a%26b%20c',
         );
-        expect(buildClipArgs({ ...base, username: 'us er', password: 'p@ss:/w#rd' })).to.include(
-            'rtsp://us%20er:p%40ss%3A%2Fw%23rd@127.0.0.1:8554/T84A1P1025022A63',
-        );
-    });
-});
-
-describe('clip => redactUrl', () => {
-    it('should hide RTSP credentials', () => {
-        expect(redactUrl('rtsp://us%20er:p%40ss@127.0.0.1:8554/X: 404 Not Found')).to.equal(
-            'rtsp://***@127.0.0.1:8554/X: 404 Not Found',
-        );
-    });
-
-    it('should leave text without credentials alone', () => {
-        expect(redactUrl('rtsp://127.0.0.1:8554/X: 404')).to.equal('rtsp://127.0.0.1:8554/X: 404');
-        expect(redactUrl('ffmpeg ended with 1')).to.equal('ffmpeg ended with 1');
     });
 });
 
@@ -407,7 +387,7 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
         {
             dir,
             ffmpeg: 'ffmpeg',
-            rtspPort: 8554,
+            apiPort: 1984,
             duration: 15,
             keep: 10,
             maxLivestreamDuration: 0,
@@ -432,7 +412,7 @@ describe('clip => ClipRecorder', () => {
         const h = await makeHarness();
         const result = h.recorder.record(serial, 'personDetected');
         await until(() => h.spawned.length === 1);
-        expect(h.spawned[0].args).to.include('rtsp://127.0.0.1:8554/T84A1P1025022A63');
+        expect(h.spawned[0].args).to.include('http://127.0.0.1:1984/api/stream.mp4?src=T84A1P1025022A63');
         expect(h.spawned[0].output).to.equal(`${finalFile(h.dir)}.part`);
         expect(h.published).to.deep.equal([]);
         await h.spawned[0].succeed();
@@ -466,34 +446,31 @@ describe('clip => ClipRecorder', () => {
         expect((await b)?.endsWith('B_20261209-072018.mp4')).to.equal(true);
     });
 
-    it('should warn once with the redacted ffmpeg error and leave no partial file', async () => {
-        const h = await makeHarness({ username: 'u', password: 'secret' });
+    it('should warn once with the last ffmpeg error line and leave no partial file', async () => {
+        const h = await makeHarness();
         const result = h.recorder.record(serial, 'record_clip');
         await until(() => h.spawned.length === 1);
-        await h.spawned[0].fail('rtsp://u:secret@127.0.0.1:8554/T84A1P1025022A63: 404 Not Found');
+        await h.spawned[0].fail('http://127.0.0.1:1984/api/stream.mp4?src=X: Server returned 404 Not Found');
         expect(await result).to.equal(undefined);
         expect(h.published).to.deep.equal([]);
         expect(h.warnings).to.have.length(1);
-        expect(h.warnings[0]).to.contain('rtsp://***@127.0.0.1:8554');
-        expect(h.warnings[0]).to.not.contain('secret');
+        expect(h.warnings[0]).to.contain('src=X: Server returned 404 Not Found');
         expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
     });
 
-    it('should not leak credentials of a line that arrives in two chunks', async () => {
-        const h = await makeHarness({ username: 'u', password: 'secret' });
+    it('should report the whole last line when it arrives in two chunks', async () => {
+        const h = await makeHarness();
         const result = h.recorder.record(serial, 'x');
         await until(() => h.spawned.length === 1);
         await fs.writeFile(h.spawned[0].output, 'partial');
-        h.spawned[0].stderr.write('rtsp://u:sec');
+        h.spawned[0].stderr.write('src=S: Server returned 4');
         await flushAll();
-        h.spawned[0].stderr.write('ret@127.0.0.1:8554/S: 404 Not Found');
+        h.spawned[0].stderr.write('04 Not Found');
         await flushAll();
         h.spawned[0].emit('close', 1, null);
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
-        expect(h.warnings[0]).to.not.contain('secret');
-        expect(h.warnings[0]).to.not.contain('ret@');
-        expect(h.warnings[0]).to.contain('rtsp://***@127.0.0.1:8554/S: 404 Not Found');
+        expect(h.warnings[0]).to.contain('src=S: Server returned 404 Not Found');
     });
 
     it('should not spawn ffmpeg when the recorder is closed before it starts', async () => {
@@ -775,7 +752,7 @@ describe('clip => ClipRecorder in push mode', () => {
         );
         const result = h.recorder.record(serial, 'x');
         await until(() => h.spawned.length === 1);
-        expect(h.spawned[0].args).to.include('rtsp://127.0.0.1:8554/S_compat');
+        expect(h.spawned[0].args).to.include('http://127.0.0.1:1984/api/stream.mp4?src=S_compat');
         await h.spawned[0].succeed();
         await until(() => h.published.length === 1);
         await settle(h.clock, result);
