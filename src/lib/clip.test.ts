@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -219,6 +220,30 @@ describe('clip => fetchStreamCounts', () => {
         expect(error?.message).to.equal('go2rtc answered 500');
     });
 
+    it('should count every stream as idle when the body is not an object of streams', async () => {
+        for (const body of [null, 'S', ['S'], 42]) {
+            expect(await fetchStreamCounts(1984, ['S'], answer(body)), JSON.stringify(body)).to.deep.equal({
+                S: { producers: 0, consumers: 0 },
+            });
+        }
+    });
+
+    it('should count producers and consumers that are not arrays as none', async () => {
+        for (const value of [null, 3, 'x', {}, { length: 2 }]) {
+            const body = { S: { producers: value, consumers: value } };
+            expect(await fetchStreamCounts(1984, ['S'], answer(body)), JSON.stringify(value)).to.deep.equal({
+                S: { producers: 0, consumers: 0 },
+            });
+        }
+    });
+
+    it('should reject when go2rtc answers with malformed JSON', async () => {
+        const broken: typeof fetch = () => Promise.resolve(new Response('{"S": {', { status: 200 }));
+        let error: Error | undefined;
+        await fetchStreamCounts(1984, ['S'], broken).catch(e => (error = e as Error));
+        expect(error).to.be.instanceOf(SyntaxError);
+    });
+
     it('should reject when go2rtc does not answer', async () => {
         const refused: typeof fetch = () => Promise.reject(new Error('connect ECONNREFUSED'));
         let error: Error | undefined;
@@ -352,6 +377,10 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
             streamCounts: names =>
                 Promise.resolve(Object.fromEntries(names.map(name => [name, { producers: 1, consumers: 0 }]))),
             publish: (serial, file) => {
+                // clip_path may only point at a complete clip: renamed, no partial file left.
+                if (!existsSync(file) || existsSync(`${file}.part`)) {
+                    return Promise.reject(new Error(`published before the rename: ${file}`));
+                }
                 published.push({ serial, file });
                 return Promise.resolve();
             },
