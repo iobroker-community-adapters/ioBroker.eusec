@@ -61,6 +61,9 @@ const pad = (value: number): string => String(value).padStart(2, '0');
 /**
  * File name of a clip, sortable by time.
  *
+ * Known limit: local time, so during the hour the clocks go back (DST) a name can repeat (the later
+ * clip replaces the earlier one) or sort before an older clip.
+ *
  * @param serial Serial number of the device
  * @param date Start of the clip, formatted in the host's local time
  * @returns e.g. "T84A1P1025022A63_20261209-072018.mp4"

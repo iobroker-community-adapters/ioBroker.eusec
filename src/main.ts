@@ -1243,11 +1243,6 @@ export class euSec extends Adapter {
                 native: {},
             });
 
-            // Both states only ever carry a URL while a livestream runs. Without a value they do
-            // not exist in the states database at all, and every getState() on them logs
-            // "not found (3)" with a stack trace. Nothing is streaming while the adapter starts,
-            // so the empty value is also the correct one for a URL left over from the last run.
-            // On demand the URLs are always valid: opening them is what starts the livestream.
             await this.setObjectNotExistsAsync(device.getStateID(DeviceStateID.RECORD_CLIP), {
                 type: 'state',
                 common: {
@@ -1277,6 +1272,11 @@ export class euSec extends Adapter {
                 await this.setStateAsync(device.getStateID(DeviceStateID.CLIP_PATH), { val: '', ack: true });
             }
 
+            // Both states only ever carry a URL while a livestream runs. Without a value they do
+            // not exist in the states database at all, and every getState() on them logs
+            // "not found (3)" with a stack trace. Nothing is streaming while the adapter starts,
+            // so the empty value is also the correct one for a URL left over from the last run.
+            // On demand the URLs are always valid: opening them is what starts the livestream.
             await this.setLivestreamStates(device, this.config.livestreamOnDemand);
         }
 
