@@ -194,7 +194,7 @@ export const CONSUMER_SETTLE_MS = 1000;
 
 export interface ClipProcess {
     readonly stderr: NodeJS.ReadableStream | null;
-    on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+    on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
     on(event: 'error', listener: (error: Error) => void): this;
     kill(signal?: NodeJS.Signals): boolean;
 }
@@ -312,6 +312,9 @@ export class ClipRecorder {
             await fs.mkdir(folder, { recursive: true });
             const file = path.join(folder, clipFileName(serial, (hooks.now ?? (() => new Date()))()));
             part = `${file}.part`;
+            if (this.closed) {
+                throw new Error('the adapter is stopping');
+            }
             await this.runFfmpeg(
                 buildClipArgs({
                     rtspPort: options.rtspPort,
@@ -347,15 +350,17 @@ export class ClipRecorder {
             this.processes.add(child);
             const limit = duration * 1000 + HARD_LIMIT_EXTRA_MS;
             let lastLine = '';
+            let pending = '';
             let timedOut = false;
             let settled = false;
             child.stderr?.on('data', (chunk: Buffer) => {
-                const lines = chunk
-                    .toString()
-                    .split(/\r?\n/)
-                    .filter(line => line.trim() !== '');
-                if (lines.length > 0) {
-                    lastLine = lines[lines.length - 1];
+                // A line can arrive in several chunks; keep the unfinished part so redactUrl sees whole URLs.
+                const lines = (pending + chunk.toString()).split(/\r?\n/);
+                pending = lines.pop() ?? '';
+                for (const line of lines) {
+                    if (line.trim() !== '') {
+                        lastLine = line;
+                    }
                 }
             });
             const timer = this.setTimer(() => {
@@ -376,7 +381,9 @@ export class ClipRecorder {
                 }
             };
             child.on('error', error => done(error));
-            child.on('exit', (code, signal) => {
+            // 'close', not 'exit': only 'close' guarantees that stderr is drained, so lastLine is complete.
+            child.on('close', (code, signal) => {
+                const last = pending.trim() === '' ? lastLine : pending.trim();
                 if (code === 0 && !timedOut && !this.closed) {
                     done();
                 } else if (timedOut) {
@@ -384,7 +391,7 @@ export class ClipRecorder {
                 } else if (this.closed) {
                     done(new Error('the adapter is stopping'));
                 } else {
-                    done(new Error(`ffmpeg ended with ${code ?? signal}${lastLine ? `: ${lastLine}` : ''}`));
+                    done(new Error(`ffmpeg ended with ${code ?? signal}${last ? `: ${last}` : ''}`));
                 }
             });
         });

@@ -243,17 +243,17 @@ class FakeProcess extends EventEmitter implements ClipProcess {
     }
     public async succeed(content = 'mp4 data'): Promise<void> {
         await fs.writeFile(this.output, content);
-        this.emit('exit', 0, null);
+        this.emit('close', 0, null);
     }
     public async fail(line: string, code = 1): Promise<void> {
         await fs.writeFile(this.output, 'partial');
         this.stderr.write(`${line}\n`);
         await flushAll();
-        this.emit('exit', code, null);
+        this.emit('close', code, null);
     }
     public kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
         this.signals.push(signal);
-        setImmediate(() => this.emit('exit', null, signal));
+        setImmediate(() => this.emit('close', null, signal));
         return true;
     }
 }
@@ -421,6 +421,33 @@ describe('clip => ClipRecorder', () => {
         expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
     });
 
+    it('should not leak credentials of a line that arrives in two chunks', async () => {
+        const h = await makeHarness({ username: 'u', password: 'secret' });
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await fs.writeFile(h.spawned[0].output, 'partial');
+        h.spawned[0].stderr.write('rtsp://u:sec');
+        await flushAll();
+        h.spawned[0].stderr.write('ret@127.0.0.1:8554/S: 404 Not Found');
+        await flushAll();
+        h.spawned[0].emit('close', 1, null);
+        expect(await result).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
+        expect(h.warnings[0]).to.not.contain('secret');
+        expect(h.warnings[0]).to.contain('404 Not Found');
+    });
+
+    it('should not spawn ffmpeg when the recorder is closed before it starts', async () => {
+        const h = await makeHarness();
+        const result = h.recorder.record(serial, 'x');
+        h.recorder.close();
+        expect(await result).to.equal(undefined);
+        await flushAll();
+        expect(h.spawned).to.have.length(0);
+        expect(h.published).to.deep.equal([]);
+        expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
+    });
+
     it('should treat an empty output as a failure', async () => {
         const h = await makeHarness();
         const result = h.recorder.record(serial, 'x');
@@ -435,7 +462,7 @@ describe('clip => ClipRecorder', () => {
         const h = await makeHarness();
         const result = h.recorder.record(serial, 'x');
         await until(() => h.spawned.length === 1);
-        h.spawned[0].emit('exit', 0, null);
+        h.spawned[0].emit('close', 0, null);
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
     });
@@ -445,7 +472,7 @@ describe('clip => ClipRecorder', () => {
         const result = h.recorder.record(serial, 'x');
         await until(() => h.spawned.length === 1);
         h.spawned[0].emit('error', new Error('spawn ffmpeg ENOENT'));
-        h.spawned[0].emit('exit', null, null);
+        h.spawned[0].emit('close', null, null);
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
         expect(h.warnings[0]).to.contain('ENOENT');
