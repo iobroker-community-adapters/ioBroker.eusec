@@ -365,6 +365,7 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
     const recorder = new ClipRecorder(
         {
             streamName: serial => serial,
+            busyWith: () => Promise.resolve(undefined),
             isStreaming: () => Promise.resolve(true),
             startLivestream: serial => {
                 calls.push(`start ${serial}`);
@@ -877,6 +878,66 @@ describe('clip => ClipRecorder in push mode', () => {
         await settle(h.clock, result);
         await result;
         expect(h.calls.filter(call => call.startsWith('stop'))).to.deep.equal([]);
+    });
+
+    it('should skip the clip while the station streams another device', async () => {
+        for (const onDemand of [false, true]) {
+            const asked: string[] = [];
+            let counted = 0;
+            const h = await makeHarness(
+                { onDemand },
+                {
+                    busyWith: name => {
+                        asked.push(name);
+                        return Promise.resolve('OTHER');
+                    },
+                    isStreaming: () => Promise.resolve(false),
+                    streamCounts: names => {
+                        counted++;
+                        return Promise.resolve(counts(names, 1));
+                    },
+                },
+            );
+            expect(await h.recorder.record(serial, 'x'), String(onDemand)).to.equal(undefined);
+            expect(asked).to.deep.equal([serial]);
+            expect(h.infos).to.deep.equal([`Clip of device ${serial} skipped, station busy with OTHER`]);
+            expect(h.warnings).to.deep.equal([]);
+            expect(h.calls).to.deep.equal([]);
+            expect(h.spawned).to.have.length(0);
+            expect(counted).to.equal(0);
+            expect(h.recorder.isRecording(serial)).to.equal(false);
+        }
+    });
+
+    it('should record normally when the station is free', async () => {
+        for (const onDemand of [false, true]) {
+            const asked: string[] = [];
+            const h = await makeHarness(
+                { onDemand },
+                {
+                    busyWith: name => {
+                        asked.push(name);
+                        return Promise.resolve(undefined);
+                    },
+                },
+            );
+            const result = h.recorder.record(serial, 'x');
+            await until(() => h.spawned.length === 1);
+            await h.spawned[0].succeed();
+            expect(await result, String(onDemand)).to.not.equal(undefined);
+            expect(asked).to.deep.equal([serial]);
+            expect(h.warnings).to.deep.equal([]);
+        }
+    });
+
+    it('should warn once when the station check fails', async () => {
+        const h = await makeHarness(
+            { onDemand: false },
+            { busyWith: () => Promise.reject(new Error('Device S not found')) },
+        );
+        expect(await h.recorder.record(serial, 'x')).to.equal(undefined);
+        expect(h.warnings).to.deep.equal(['Clip of device S failed: Device S not found']);
+        expect(h.spawned).to.have.length(0);
     });
 
     it('should not start or poll anything in on-demand mode', async () => {

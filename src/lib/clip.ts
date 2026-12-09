@@ -218,6 +218,11 @@ export interface ClipOptions {
 export interface ClipHooks {
     /** go2rtc stream to record, the compatibility stream for devices that have one. */
     streamName: (serial: string) => string;
+    /**
+     * Another device of the same station whose livestream the clip would end, because a station
+     * carries only one livestream; undefined when the station is free.
+     */
+    busyWith: (serial: string) => Promise<string | undefined>;
     isStreaming: (serial: string) => Promise<boolean>;
     /** Starts the livestream like start_stream; false if it was refused (and logged). */
     startLivestream: (serial: string) => Promise<boolean>;
@@ -303,6 +308,11 @@ export class ClipRecorder {
         let part: string | undefined;
         let startedHere = false;
         try {
+            const busy = await hooks.busyWith(serial);
+            if (busy) {
+                hooks.log.info(`Clip of device ${serial} skipped, station busy with ${busy}`);
+                return undefined;
+            }
             if (!options.onDemand) {
                 if (!(await hooks.isStreaming(serial))) {
                     if (!(await hooks.startLivestream(serial))) {

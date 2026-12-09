@@ -541,6 +541,21 @@ export class euSec extends Adapter {
                 this.clips = new ClipRecorder(
                     {
                         streamName: serial => go2rtcStreamName(serial, compatSerials),
+                        busyWith: async serial => {
+                            if (this.onDemand) {
+                                return this.onDemand.stationBusyWith(serial);
+                            }
+                            // In push mode starting the clip's livestream would end the one of
+                            // another device of the station, whoever watches it.
+                            const device = await this.eufy.getDevice(serial);
+                            const station = await this.eufy.getStation(device.getStationSerial());
+                            for (const other of await this.eufy.getDevicesFromStation(station.getSerial())) {
+                                if (other.getSerial() !== serial && station.isLiveStreaming(other)) {
+                                    return other.getSerial();
+                                }
+                            }
+                            return undefined;
+                        },
                         isStreaming: async serial => {
                             const device = await this.eufy.getDevice(serial);
                             const station = await this.eufy.getStation(device.getStationSerial());
