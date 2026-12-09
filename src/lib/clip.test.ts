@@ -348,6 +348,7 @@ interface Harness {
     spawned: FakeProcess[];
     published: { serial: string; file: string }[];
     warnings: string[];
+    debugs: string[];
     infos: string[];
     calls: string[];
     dir: string;
@@ -362,6 +363,7 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
     const spawned: FakeProcess[] = [];
     const published: { serial: string; file: string }[] = [];
     const warnings: string[] = [];
+    const debugs: string[] = [];
     const infos: string[] = [];
     const calls: string[] = [];
     const recorder = new ClipRecorder(
@@ -395,7 +397,11 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
             setTimeout: clock.setTimeout,
             clearTimeout: clock.clearTimeout,
             now: () => new Date(new Date(2026, 11, 9, 7, 20, 18).getTime() + clock.now),
-            log: { debug: () => {}, info: message => infos.push(message), warn: message => warnings.push(message) },
+            log: {
+                debug: message => debugs.push(message),
+                info: message => infos.push(message),
+                warn: message => warnings.push(message),
+            },
             ...hooks,
         },
         {
@@ -409,7 +415,7 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
             ...options,
         },
     );
-    return { recorder, clock, spawned, published, warnings, infos, calls, dir };
+    return { recorder, clock, spawned, published, warnings, debugs, infos, calls, dir };
 };
 
 describe('clip => ClipRecorder', () => {
@@ -499,6 +505,8 @@ describe('clip => ClipRecorder', () => {
         expect(h.spawned).to.have.length(0);
         expect(h.published).to.deep.equal([]);
         expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
+        expect(h.warnings).to.deep.equal([]);
+        expect(h.debugs).to.include(`Clip of device ${serial} failed: the adapter is stopping`);
     });
 
     it('should treat an empty output as a failure', async () => {
@@ -677,6 +685,8 @@ describe('clip => ClipRecorder', () => {
         expect(await result).to.equal(undefined);
         expect(h.published).to.deep.equal([]);
         expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
+        expect(h.warnings).to.deep.equal([]);
+        expect(h.debugs).to.include(`Clip of device ${serial} failed: the adapter is stopping`);
         expect(await h.recorder.record(serial, 'x')).to.equal(undefined);
         expect(h.spawned.length).to.equal(1);
     });
@@ -915,6 +925,8 @@ describe('clip => ClipRecorder in push mode', () => {
         expect(h.spawned).to.have.length(0);
         expect(h.calls).to.deep.equal([]);
         expect(h.clock.pending).to.equal(0);
+        expect(h.warnings).to.deep.equal([]);
+        expect(h.debugs).to.include(`Clip of device ${serial} failed: the adapter is stopping`);
     });
 
     it('should not stop the livestream when close comes during the settle time', async () => {
@@ -956,8 +968,10 @@ describe('clip => ClipRecorder in push mode', () => {
         await until(() => h.spawned.length === 1);
         h.recorder.close();
         await settle(h.clock, result);
-        await result;
+        expect(await result).to.equal(undefined);
         expect(h.calls.filter(call => call.startsWith('stop'))).to.deep.equal([]);
+        expect(h.warnings).to.deep.equal([]);
+        expect(h.debugs).to.include(`Clip of device ${serial} failed: the adapter is stopping`);
     });
 
     it('should skip the clip while the station streams another device', async () => {

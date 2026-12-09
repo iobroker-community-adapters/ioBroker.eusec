@@ -367,7 +367,15 @@ export class ClipRecorder {
             await this.cleanUp(serial, folder);
             return file;
         } catch (error) {
-            hooks.log.warn(`Clip of device ${serial} failed: ${redactUrl((error as Error).message)}`);
+            const message = `Clip of device ${serial} failed: ${redactUrl((error as Error).message)}`;
+            // A clip ended by the adapter's stop is no fault worth a warning.
+            if (this.closed) {
+                hooks.log.debug(message);
+            } else {
+                hooks.log.warn(message);
+            }
+            // Known limit: on unload the .part is deleted only after ffmpeg's 'close', and the adapter
+            // may exit before that; the next successful clip of the device removes the leftover.
             if (part) {
                 await fs.unlink(part).catch(() => undefined);
             }
