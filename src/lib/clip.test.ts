@@ -263,6 +263,12 @@ class FakeProcess extends EventEmitter implements ClipProcess {
 /** Timers that only fire when advance() passes their due time. */
 class FakeClock {
     private time = 0;
+    public get now(): number {
+        return this.time;
+    }
+    public get pending(): number {
+        return this.timers.length;
+    }
     private timers: { at: number; callback: () => void; id: number }[] = [];
     private next = 1;
     public setTimeout = (callback: () => void, ms: number): unknown => {
@@ -356,7 +362,7 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
             },
             setTimeout: clock.setTimeout,
             clearTimeout: clock.clearTimeout,
-            now: () => new Date(2026, 11, 9, 7, 20, 18),
+            now: () => new Date(new Date(2026, 11, 9, 7, 20, 18).getTime() + clock.now),
             log: { debug: () => {}, info: message => infos.push(message), warn: message => warnings.push(message) },
             ...hooks,
         },
@@ -617,7 +623,10 @@ describe('clip => ClipRecorder in push mode', () => {
         await h.spawned[0].succeed();
         await until(() => h.published.length === 1);
         expect(h.calls).to.deep.equal([]);
-        await settle(h.clock, result);
+        await until(() => h.clock.pending === 1);
+        await h.clock.advance(CONSUMER_SETTLE_MS - 1);
+        expect(h.calls).to.deep.equal([]);
+        await h.clock.advance(1);
         await result;
         expect(h.calls).to.deep.equal(['stop']);
     });
@@ -711,13 +720,18 @@ describe('clip => ClipRecorder in push mode', () => {
             },
         );
         const result = h.recorder.record(serial, 'x');
-        await h.clock.advance(PRODUCER_WAIT_MS);
-        await settle(h.clock, result);
-        expect(await result).to.equal(undefined);
-        expect(h.spawned).to.have.length(0);
+        await h.clock.advance(PRODUCER_WAIT_MS - 1);
+        expect(h.warnings).to.deep.equal([]);
+        await h.clock.advance(1);
         expect(h.warnings).to.have.length(1);
         expect(h.warnings[0]).to.contain('no picture within 20 seconds');
-        expect(h.calls).to.include('stop S');
+        expect(h.spawned).to.have.length(0);
+        expect(h.calls).to.deep.equal([]);
+        await h.clock.advance(CONSUMER_SETTLE_MS - 1);
+        expect(h.calls).to.deep.equal([]);
+        await h.clock.advance(1);
+        expect(await result).to.equal(undefined);
+        expect(h.calls).to.deep.equal(['stop S']);
     });
 
     it('should keep polling when go2rtc does not answer while waiting for the producer', async () => {
@@ -735,10 +749,85 @@ describe('clip => ClipRecorder in push mode', () => {
             },
         );
         const result = h.recorder.record(serial, 'x');
-        await h.clock.advance(500);
+        await h.clock.advance(499);
+        expect(asked).to.equal(2);
+        expect(h.spawned).to.have.length(0);
+        await h.clock.advance(1);
+        expect(asked).to.equal(3);
         await until(() => h.spawned.length === 1);
         await h.spawned[0].succeed();
         expect(await result).to.not.equal(undefined);
+    });
+
+    it('should give up at the producer deadline even when every poll hangs', async () => {
+        const waiting: (() => void)[] = [];
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(true),
+                streamCounts: names =>
+                    new Promise(resolve => {
+                        waiting.push(() => resolve(counts(names, 0)));
+                    }),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await flushAll();
+        expect(waiting).to.have.length(1);
+        // The request answers only after 15 s: the wait must not restart its 20 s after that.
+        await h.clock.advance(15000);
+        waiting.shift()?.();
+        await h.clock.advance(250);
+        expect(waiting).to.have.length(1);
+        await h.clock.advance(PRODUCER_WAIT_MS - 15250);
+        waiting.shift()?.();
+        await flushAll();
+        expect(await result).to.equal(undefined);
+        expect(h.warnings).to.have.length(1);
+        expect(h.warnings[0]).to.contain('no picture within 20 seconds');
+        expect(waiting).to.have.length(0);
+    });
+
+    it('should stop waiting for the producer after close', async () => {
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(false),
+                startLivestream: () => Promise.resolve(true),
+                streamCounts: names => Promise.resolve(counts(names, 0)),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await h.clock.advance(500);
+        h.recorder.close();
+        await h.clock.advance(250);
+        expect(await result).to.equal(undefined);
+        expect(h.spawned).to.have.length(0);
+        expect(h.calls).to.deep.equal([]);
+        expect(h.clock.pending).to.equal(0);
+    });
+
+    it('should not stop the livestream when close comes during the settle time', async () => {
+        let streaming = false;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve(true);
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await until(() => h.published.length === 1);
+        await until(() => h.clock.pending === 1);
+        h.recorder.close();
+        await h.clock.advance(CONSUMER_SETTLE_MS);
+        await result;
+        expect(h.calls).to.deep.equal([]);
     });
 
     it('should not stop the livestream after close', async () => {

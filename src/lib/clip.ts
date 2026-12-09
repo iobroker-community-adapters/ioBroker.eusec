@@ -366,10 +366,19 @@ export class ClipRecorder {
      * @param serial Serial number of the device, which is also its go2rtc stream name
      */
     private async waitForProducer(serial: string): Promise<void> {
-        for (let waited = 0; waited < PRODUCER_WAIT_MS; waited += PRODUCER_POLL_MS) {
+        const now = (): number => (this.hooks.now ?? (() => new Date()))().getTime();
+        // Elapsed time, not poll rounds: one poll can take its full request timeout when go2rtc hangs.
+        const deadline = now() + PRODUCER_WAIT_MS;
+        for (;;) {
+            if (this.closed) {
+                throw new Error('the adapter is stopping');
+            }
             const counts = await this.hooks.streamCounts([serial]).catch(() => undefined);
             if ((counts?.[serial]?.producers ?? 0) > 0) {
                 return;
+            }
+            if (now() >= deadline) {
+                break;
             }
             await this.delay(PRODUCER_POLL_MS);
         }
@@ -386,6 +395,9 @@ export class ClipRecorder {
      */
     private async stopIfUnwatched(serial: string): Promise<void> {
         await this.delay(CONSUMER_SETTLE_MS);
+        if (this.closed) {
+            return;
+        }
         const names = [...new Set([serial, this.hooks.streamName(serial)])];
         try {
             const counts = await this.hooks.streamCounts(names);
