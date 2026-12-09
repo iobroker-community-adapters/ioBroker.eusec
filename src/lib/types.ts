@@ -55,6 +55,8 @@ export const DeviceStateID = {
     UNLOCK: 'unlock',
     OPEN_BOX: 'open_box',
     TALKBACK_PLAY: 'talkback_play',
+    RECORD_CLIP: 'record_clip',
+    CLIP_PATH: 'clip_path',
 };
 
 export const StationStateID = {

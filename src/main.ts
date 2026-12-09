@@ -85,6 +85,7 @@ import {
 } from './lib/quality';
 import { createVideoFilter, streamToGo2rtc } from './lib/video';
 import { OnDemandStreams, startUntilDelivered } from './lib/ondemand';
+import { ClipRecorder, fetchStreamCounts, isClipTrigger, normalizeClipConfig, type ClipConfig } from './lib/clip';
 import { GO2RTC_VERSION, provideGo2rtc } from './lib/go2rtcBinary';
 import { parseTalkbackSource, pipeToTalkback, talkbackFfmpegArgs, waitForDeviceEvent } from './lib/talkback';
 import { registerUsedResource } from './lib/usedResources';
@@ -135,6 +136,8 @@ export class euSec extends Adapter {
     private hostnameAuto: string | undefined = undefined;
     /** Feeds go2rtc on request instead of pushing, see the setting "Start livestreams on demand". */
     private onDemand: OnDemandStreams | undefined = undefined;
+    private clips: ClipRecorder | undefined = undefined;
+    private clipConfig: ClipConfig = { devices: [], duration: 15, keep: 10 };
     /** Devices whose on-demand stop waits for the end of their talkback. */
     private readonly stopsAfterTalkback = new Set<string>();
 
@@ -373,6 +376,11 @@ export class euSec extends Adapter {
             // Must happen before initialize(), the first API call is made during login.
             keepStationsConnected(parseSerialList(this.config.keepConnectedStations));
             excludeDevices(parseSerialList(this.config.excludedDevices));
+            this.clipConfig = normalizeClipConfig({
+                devices: parseSerialList(this.config.clipDevices),
+                duration: this.config.clipDuration,
+                keep: this.config.clipKeep,
+            });
             applyEufyApiCompatibility(
                 message => this.logger.info(message),
                 message => this.logger.warn(message),
@@ -530,6 +538,44 @@ export class euSec extends Adapter {
                     }
                 }
                 this.startGo2rtc(JSON.stringify(go2rtcConfig));
+                this.clips = new ClipRecorder(
+                    {
+                        streamName: serial => go2rtcStreamName(serial, compatSerials),
+                        isStreaming: async serial => {
+                            const device = await this.eufy.getDevice(serial);
+                            const station = await this.eufy.getStation(device.getStationSerial());
+                            return station.isLiveStreaming(device);
+                        },
+                        startLivestream: serial => this.startLivestream(serial),
+                        stopLivestream: serial => this.stopLivestream(serial),
+                        streamCounts: names => fetchStreamCounts(Number(this.config.go2rtc_api_port), names),
+                        publish: async (serial, file) => {
+                            const device = await this.eufy.getDevice(serial);
+                            await this.setStateAsync(device.getStateID(DeviceStateID.CLIP_PATH), {
+                                val: file,
+                                ack: true,
+                            });
+                        },
+                        setTimeout: (callback, ms) => this.setTimeout(callback, ms),
+                        clearTimeout: timer => this.clearTimeout(timer as ioBroker.Timeout | undefined),
+                        log: {
+                            debug: message => this.logger.debug(message),
+                            info: message => this.logger.info(message),
+                            warn: message => this.logger.warn(message),
+                        },
+                    },
+                    {
+                        dir: path.join(getAbsoluteInstanceDataDir(this), 'clips'),
+                        ffmpeg: pathToFfmpeg || 'ffmpeg',
+                        rtspPort: Number(this.config.go2rtc_rtsp_port),
+                        username: this.config.go2rtc_rtsp_username,
+                        password: this.config.go2rtc_rtsp_password,
+                        duration: this.clipConfig.duration,
+                        keep: this.clipConfig.keep,
+                        maxLivestreamDuration: Number(this.config.maxLivestreamDuration) || 0,
+                        onDemand: this.onDemand !== undefined,
+                    },
+                );
                 // go2rtc runs as a child process of this instance and listens on these ports.
                 for (const [type, port] of [
                     ['tcpPort', this.config.go2rtc_api_port],
@@ -542,6 +588,11 @@ export class euSec extends Adapter {
                         void registerUsedResource(this, type, { port: Number(port) });
                     }
                 }
+            }
+            if (!this.clips && this.clipConfig.devices.length > 0) {
+                this.logger.warn(
+                    'Event clips need go2rtc, which is not available on this host - no clips are recorded',
+                );
             }
         }
         try {
@@ -641,6 +692,7 @@ export class euSec extends Adapter {
             // Before anything else, so the exit of go2rtc is not mistaken for a crash and restarted
             // into a shutting down adapter.
             this.terminating = true;
+            this.clips?.close();
             this.stopGo2rtc();
             await this.onDemand?.close().catch(() => {});
             for (const talkback of this.talkbacks.values()) {
@@ -777,6 +829,16 @@ export class euSec extends Adapter {
                         case DeviceStateID.TALKBACK_PLAY:
                             // Runs as long as the audio plays, so it is not awaited here.
                             void this.playTalkback(device_sn, state.val, id);
+                            break;
+                        case DeviceStateID.RECORD_CLIP:
+                            if (this.clips) {
+                                // Runs for the length of the clip, so it is not awaited here.
+                                void this.clips.record(device_sn, 'record_clip');
+                            } else {
+                                this.logger.warn(
+                                    `No clip of device ${device_sn}: event clips need go2rtc, which is not available on this host`,
+                                );
+                            }
                             break;
                         case DeviceStateID.TRIGGER_ALARM_SOUND:
                             station.triggerDeviceAlarmSound(device, this.config.alarmSoundDuration);
@@ -1171,6 +1233,35 @@ export class euSec extends Adapter {
             // "not found (3)" with a stack trace. Nothing is streaming while the adapter starts,
             // so the empty value is also the correct one for a URL left over from the last run.
             // On demand the URLs are always valid: opening them is what starts the livestream.
+            await this.setObjectNotExistsAsync(device.getStateID(DeviceStateID.RECORD_CLIP), {
+                type: 'state',
+                common: {
+                    name: 'Record clip',
+                    type: 'boolean',
+                    role: 'button.start',
+                    read: false,
+                    write: true,
+                },
+                native: {},
+            });
+
+            await this.setObjectNotExistsAsync(device.getStateID(DeviceStateID.CLIP_PATH), {
+                type: 'state',
+                common: {
+                    name: 'Path of the last clip',
+                    type: 'string',
+                    role: 'text',
+                    read: true,
+                    write: false,
+                },
+                native: {},
+            });
+            // Without a value the state does not exist in the states database, and getState() logs
+            // "not found (3)"; an existing path from an earlier run is kept.
+            if (!(await this.getStateAsync(device.getStateID(DeviceStateID.CLIP_PATH)))) {
+                await this.setStateAsync(device.getStateID(DeviceStateID.CLIP_PATH), { val: '', ack: true });
+            }
+
             await this.setLivestreamStates(device, this.config.livestreamOnDemand);
         }
 
@@ -1508,6 +1599,15 @@ export class euSec extends Adapter {
     }
 
     private async onDevicePropertyChanged(device: Device, name: string, value: PropertyValue): Promise<void> {
+        if (
+            this.clips &&
+            isClipTrigger(name, value) &&
+            this.clipConfig.devices.includes(device.getSerial()) &&
+            device.hasCommand(CommandName.DeviceStartLivestream)
+        ) {
+            // Runs for the length of the clip, so it is not awaited here.
+            void this.clips.record(device.getSerial(), name);
+        }
         if (await setPropertyState(this, device.getStateID(convertCamelCaseToSnakeCase(name)), name, value)) {
             if (name === PropertyName.DeviceRTSPStream && value === false) {
                 await this.setStateAsync(device.getStateID(DeviceStateID.RTSP_STREAM_URL), { val: '', ack: true });
@@ -1656,7 +1756,7 @@ export class euSec extends Adapter {
         }
     }
 
-    private async startLivestream(device_sn: string): Promise<void> {
+    private async startLivestream(device_sn: string): Promise<boolean> {
         try {
             const device = await this.eufy.getDevice(device_sn);
             const station = await this.eufy.getStation(device.getStationSerial());
@@ -1668,7 +1768,7 @@ export class euSec extends Adapter {
                 this.logger.warn(
                     `The stream for the device ${device_sn} cannot be started, because station ${station.getSerial()} is busy with the livestream of ${busy}, which is being watched`,
                 );
-                return;
+                return false;
             }
 
             if (station.isConnected() || station.isEnergySavingDevice()) {
@@ -1681,18 +1781,20 @@ export class euSec extends Adapter {
                     await this.onDemand?.handOver(device_sn);
                     this.logger.info(`Starting the livestream of device ${device_sn}`);
                     await this.eufy.startStationLivestream(device_sn);
-                } else {
-                    this.logger.warn(
-                        `The stream for the device ${device_sn} cannot be started, because it is already streaming!`,
-                    );
+                    return true;
                 }
-            } else {
                 this.logger.warn(
-                    `The stream for the device ${device_sn} cannot be started, because there is no connection to station ${station.getSerial()}!`,
+                    `The stream for the device ${device_sn} cannot be started, because it is already streaming!`,
                 );
+                return true;
             }
+            this.logger.warn(
+                `The stream for the device ${device_sn} cannot be started, because there is no connection to station ${station.getSerial()}!`,
+            );
+            return false;
         } catch (error) {
             this.logger.error('Start livestream - Error', error);
+            return false;
         }
     }
 
@@ -1846,7 +1948,9 @@ export class euSec extends Adapter {
                 const station = await this.eufy.getStation(device.getStationSerial());
                 return station.isLiveStreaming(device);
             },
-            start: serial => this.startLivestream(serial),
+            start: async serial => {
+                await this.startLivestream(serial);
+            },
             stop: serial => this.eufy.stopStationLivestream(serial),
             isWaiting: serial => this.onDemand?.isWaiting(serial) ?? false,
             markUnreachable: serial => this.onDemand?.markUnreachable(serial),
