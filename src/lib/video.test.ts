@@ -65,6 +65,15 @@ const metadata = {
     audioCodec: AudioCodec.AAC,
 } as StreamMetadata;
 
+/** Real SPS of a Wall Light Cam S100 - 1600x1200, declared level 4.2. */
+const sps = Buffer.from(
+    '000000012764002aad00ce8064025e9a808080f8000003000800000300f18000038f700005572efffe0500',
+    'hex',
+);
+const idr = Buffer.from('0000000165880101', 'hex');
+const p = Buffer.from('00000001419a0202', 'hex');
+const h264 = { ...metadata, videoCodec: VideoCodec.H264 } as StreamMetadata;
+
 const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
 describe('video => streamToGo2rtc', () => {
@@ -82,6 +91,7 @@ describe('video => streamToGo2rtc', () => {
         video: PassThrough,
         audio: PassThrough,
         log: ioBrokerLogger,
+        meta: StreamMetadata = metadata,
     ): Promise<Array<PromiseSettledResult<void>>> =>
         streamToGo2rtc(
             'T8134520241455AC',
@@ -90,7 +100,7 @@ describe('video => streamToGo2rtc', () => {
             log,
             { go2rtc_api_port: server.port } as ioBroker.AdapterConfig,
             'eusec.0',
-            metadata,
+            meta,
         );
 
     it('should keep the ingest open when the first data arrives after the header timeout', async () => {
@@ -101,6 +111,7 @@ describe('video => streamToGo2rtc', () => {
 
         await delay(HEADER_TIMEOUT * 3);
         video.end(Buffer.alloc(1000, 1));
+        await delay(20);
         audio.end(Buffer.alloc(100, 2));
 
         expect((await results).map(result => result.status)).to.deep.equal(['fulfilled', 'fulfilled']);
@@ -125,18 +136,51 @@ describe('video => streamToGo2rtc', () => {
         expect(errors).to.deep.equal([]);
         expect(server.ingests.map(ingest => ingest.bytes)).to.deep.equal([0, 0]);
     });
+
+    // The keyframe gate can hold the video back for seconds. Audio that reached go2rtc before the
+    // first picture made every recording and player start with seconds of sound and no picture.
+    it('should drop the audio that arrives before the first picture reaches go2rtc', async () => {
+        const video = new PassThrough();
+        const audio = new PassThrough();
+        const { log, errors } = createLog();
+        const results = run(video, audio, log);
+
+        audio.write(Buffer.alloc(100, 2));
+        await delay(20);
+        video.write(Buffer.alloc(1000, 1));
+        await delay(20);
+        audio.end(Buffer.alloc(50, 2));
+        video.end();
+
+        expect((await results).map(result => result.status)).to.deep.equal(['fulfilled', 'fulfilled']);
+        expect(errors).to.deep.equal([]);
+        expect(server.ingests.map(ingest => ingest.bytes).sort((a, b) => a - b)).to.deep.equal([50, 1000]);
+    });
+
+    it('should drop the audio while the keyframe gate holds back a cold H.264 start', async () => {
+        const gop = Buffer.concat([sps, idr, p]);
+        const video = new PassThrough();
+        const audio = new PassThrough();
+        const { log, errors } = createLog();
+        const results = run(video, audio, log, h264);
+
+        audio.write(Buffer.alloc(100, 2));
+        video.write(gop);
+        await delay(20);
+        audio.write(Buffer.alloc(70, 2));
+        await delay(20);
+        video.write(gop);
+        await delay(20);
+        audio.end(Buffer.alloc(50, 2));
+        video.end();
+
+        expect((await results).map(result => result.status)).to.deep.equal(['fulfilled', 'fulfilled']);
+        expect(errors).to.deep.equal([]);
+        expect(server.ingests.map(ingest => ingest.bytes).sort((a, b) => a - b)).to.deep.equal([50, gop.length]);
+    });
 });
 
 describe('video => createVideoFilter', () => {
-    /** Real SPS of a Wall Light Cam S100 - 1600x1200, declared level 4.2. */
-    const sps = Buffer.from(
-        '000000012764002aad00ce8064025e9a808080f8000003000800000300f18000038f700005572efffe0500',
-        'hex',
-    );
-    const idr = Buffer.from('0000000165880101', 'hex');
-    const p = Buffer.from('00000001419a0202', 'hex');
-    const h264 = { ...metadata, videoCodec: VideoCodec.H264 } as StreamMetadata;
-
     // The filter remembers the resolution per serial for the whole process, so every test that
     // depends on it uses a serial of its own.
     const run = async (

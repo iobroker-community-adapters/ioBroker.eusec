@@ -53,6 +53,32 @@ export const createVideoFilter = (camera: string, metadata: StreamMetadata, log:
     return stream.Duplex.from({ writable: gate, readable: patcher });
 };
 
+/**
+ * Holds the audio of a livestream back until its first picture is on the way to go2rtc.
+ *
+ * Audio and video reach go2rtc as two separate streams, and the keyframe gate can hold the video
+ * back for seconds while the audio already flows. Recordings and players then start with sound and
+ * no picture. The audio of that time is dropped, not buffered, so both start at the same moment.
+ *
+ * @returns A filter to put at the end of the video path, and one for the audio path
+ */
+export const createAudioHold = (): { video: stream.Transform; audio: stream.Transform } => {
+    let pictureStarted = false;
+    return {
+        video: new stream.Transform({
+            transform(chunk: Buffer, _encoding, callback): void {
+                pictureStarted = true;
+                callback(null, chunk);
+            },
+        }),
+        audio: new stream.Transform({
+            transform(chunk: Buffer, _encoding, callback): void {
+                callback(null, pictureStarted ? chunk : undefined);
+            },
+        }),
+    };
+};
+
 export const streamToGo2rtc = async (
     camera: string,
     videoStream: Readable,
@@ -92,6 +118,7 @@ export const streamToGo2rtc = async (
         log.error('streamToGo2rtc(): Audiostream Error', error);
     });
     const videoFilter = createVideoFilter(camera, metadata, log);
+    const audioHold = createAudioHold();
 
     const ingestUrl = `http://localhost:${config.go2rtc_api_port}/api/stream?dst=${camera}`;
     // Node only sends the request header together with the first chunk of the body. The camera may
@@ -104,6 +131,7 @@ export const streamToGo2rtc = async (
         streamPipeline(
             videoStream,
             videoFilter,
+            audioHold.video,
             ingest().on('error', (error: any) => {
                 if (!isRegularStreamEnd(error)) {
                     log.error(`streamToGo2rtc(): Got Videostream Error: ${error.message}`);
@@ -113,6 +141,7 @@ export const streamToGo2rtc = async (
         ),
         streamPipeline(
             audioStream,
+            audioHold.audio,
             ingest().on('error', (error: any) => {
                 if (!isRegularStreamEnd(error)) {
                     log.error(`streamToGo2rtc(): Got Audiostream Error: ${error.message}`);
