@@ -1,6 +1,11 @@
-import { DeviceType } from 'eufy-security-client';
+import { spawn as nodeSpawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { Readable } from 'node:stream';
 
-import { clipFileName } from './clip';
+import { DeviceType, VideoCodec } from 'eufy-security-client';
+
+import { clipFileName, KILL_GRACE_MS, pruneClips, type ClipProcess } from './clip';
 
 /**
  * HomeBase 3 recordings: after a detection push, the station's own recording of the event is
@@ -141,3 +146,380 @@ export const mp4Duration = (data: Buffer): number | undefined => {
     const duration = version === 1 ? Number(data.readBigUInt64BE(at + 28)) : data.readUInt32BE(at + 20);
     return timescale > 0 ? duration / timescale : undefined;
 };
+
+/** The P2P command that asks a HomeBase 3 for a recording. */
+export const DOWNLOAD_COMMAND = 1024;
+/** Return code of the HomeBase when it has no such recording (yet). */
+export const MISSING_CODE = -111;
+/** Pause before the one retry after MISSING_CODE, in ms. */
+export const RETRY_MS = 30_000;
+/** Longest wait for a disconnected station to connect, in ms. */
+export const CONNECT_MS = 20_000;
+/** Interval of the connection check, in ms. */
+export const CONNECT_POLL_MS = 250;
+/** Longest wait for the first answer to the download request, in ms. */
+export const FIRST_ANSWER_MS = 30_000;
+/** Longest wait for the end of the download, in ms. */
+export const TRANSFER_MS = 180_000;
+/** Time after the end of the download for the last chunks to arrive, in ms. */
+export const FINISH_DRAIN_MS = 500;
+/** Longest run of ffmpeg, in ms. */
+export const MUX_LIMIT_MS = 60_000;
+/** Number of recordings remembered to skip duplicate pushes. */
+export const SEEN_LIMIT = 100;
+
+/** The camera, as far as a download needs it. */
+export interface RecordingDevice {
+    getSerial(): string;
+    getStationSerial(): string;
+}
+/** The station, as far as a download needs it. */
+export interface RecordingStation {
+    getSerial(): string;
+    isConnected(): boolean;
+    connect(): Promise<void>;
+    startDownload(device: RecordingDevice, path: string): Promise<void>;
+    cancelDownload(device: RecordingDevice): void;
+}
+/** Metadata the station sends before the streams. */
+export interface RecordingMetadata {
+    videoCodec: number;
+    videoFPS: number;
+}
+/** Listener of the library's events. */
+export type RecordingListener = (...args: never[]) => void;
+/** The library's event source, as far as a download needs it. */
+export interface RecordingEvents {
+    on(event: string, listener: RecordingListener): unknown;
+    off(event: string, listener: RecordingListener): unknown;
+}
+/** Everything the downloader needs from outside, replaced in tests. */
+export interface RecordingHooks {
+    getDevice(serial: string): Promise<RecordingDevice>;
+    getStation(serial: string): Promise<RecordingStation>;
+    /** recordingClipLength of the camera, undefined if it has none. */
+    clipLength(serial: string): Promise<unknown>;
+    events: RecordingEvents;
+    publish(serial: string, file: string): Promise<void>;
+    spawn?: (command: string, args: string[]) => ClipProcess;
+    setTimeout?: (callback: () => void, ms: number) => unknown;
+    clearTimeout?: (timer: unknown) => void;
+    now?: () => Date;
+    log: { debug: (m: string) => void; info: (m: string) => void; warn: (m: string) => void };
+}
+/** Settings of the downloader. */
+export interface RecordingOptions {
+    dir: string;
+    ffmpeg: string;
+    keep: number;
+}
+
+interface Transfer {
+    code: number;
+    meta?: RecordingMetadata;
+    video: Buffer;
+    audio: Buffer;
+}
+
+/**
+ * Downloads HomeBase 3 recordings after detection pushes and publishes them like event clips. A
+ * failed download logs one line and leaves neither a partial file nor a changed clip_path.
+ */
+export class RecordingDownloader {
+    private readonly timers = new Set<unknown>();
+    private readonly cancels = new Set<() => void>();
+    private readonly processes = new Set<ClipProcess>();
+    private closed = false;
+
+    public constructor(
+        private readonly hooks: RecordingHooks,
+        private readonly options: RecordingOptions,
+    ) {}
+
+    /**
+     * Fetches the recording a push named once it should be finished.
+     *
+     * @param serial Serial number of the camera
+     * @param filePath Path of the recording on the HomeBase
+     */
+    public schedule(serial: string, filePath: string): void {
+        if (this.closed) {
+            return;
+        }
+        void this.hooks
+            .clipLength(serial)
+            .catch(() => undefined)
+            .then(clipLength => {
+                const wait = recordingWaitMs(clipLength);
+                this.hooks.log.debug(`Recording ${filePath} of device ${serial} is fetched in ${wait / 1000} s`);
+                this.later(wait, () => void this.fetch(serial, filePath, wait));
+            });
+    }
+
+    /** Ends every waiting and running download without waiting for it; called on unload. */
+    public close(): void {
+        this.closed = true;
+        for (const timer of [...this.timers]) {
+            this.clear(timer);
+        }
+        for (const cancel of [...this.cancels]) {
+            cancel();
+        }
+        for (const child of this.processes) {
+            child.kill('SIGTERM');
+        }
+    }
+
+    private later(ms: number, callback: () => void): unknown {
+        // A promise that settles after close() must not start new work. Known limit: a pending
+        // delay() then never resolves; the adapter is stopping, so nothing waits for it.
+        if (this.closed) {
+            return undefined;
+        }
+        const timer = (this.hooks.setTimeout ?? setTimeout)(() => {
+            this.timers.delete(timer);
+            callback();
+        }, ms);
+        this.timers.add(timer);
+        return timer;
+    }
+
+    private clear(timer: unknown): void {
+        if (timer === undefined) {
+            return;
+        }
+        this.timers.delete(timer);
+        (this.hooks.clearTimeout ?? (t => clearTimeout(t as NodeJS.Timeout)))(timer);
+    }
+
+    private delay(ms: number): Promise<void> {
+        return new Promise(resolve => this.later(ms, resolve));
+    }
+
+    /**
+     * One download attempt; never rejects.
+     *
+     * @param serial Serial number of the camera
+     * @param filePath Path of the recording on the HomeBase
+     * @param waited ms since the push, for the log
+     * @returns The answer code of the HomeBase, undefined if the attempt failed before or after it
+     */
+    private async fetch(serial: string, filePath: string, waited: number): Promise<number | undefined> {
+        const { hooks } = this;
+        try {
+            const device = await hooks.getDevice(serial);
+            const station = await hooks.getStation(device.getStationSerial());
+            await this.connect(station);
+            const transfer = await this.transfer(station, device, filePath);
+            if (transfer.code !== 0) {
+                if (transfer.code === MISSING_CODE) {
+                    return transfer.code;
+                }
+                throw new Error(`the HomeBase answered ${transfer.code}`);
+            }
+            if (transfer.video.length === 0) {
+                throw new Error('the HomeBase sent no video');
+            }
+            const folder = path.join(this.options.dir, serial);
+            const file = await this.save(folder, serial, filePath, transfer);
+            const seconds = mp4Duration(await fs.readFile(file));
+            await hooks.publish(serial, file);
+            hooks.log.info(
+                `Recording of device ${serial} saved to ${file} (${
+                    seconds === undefined ? 'length unknown' : `${Math.round(seconds)} s long`
+                }, fetched ${Math.round(waited / 1000)} s after the event)`,
+            );
+            await pruneClips(folder, serial, this.options.keep, message => hooks.log.debug(message));
+            return 0;
+        } catch (error) {
+            const message = `Recording ${filePath} of device ${serial} failed: ${(error as Error).message}`;
+            if (this.closed) {
+                hooks.log.debug(message);
+            } else {
+                hooks.log.warn(message);
+            }
+            return undefined;
+        }
+    }
+
+    private async connect(station: RecordingStation): Promise<void> {
+        if (station.isConnected()) {
+            return;
+        }
+        await station.connect();
+        for (let waited = 0; waited < CONNECT_MS; waited += CONNECT_POLL_MS) {
+            if (station.isConnected()) {
+                return;
+            }
+            await this.delay(CONNECT_POLL_MS);
+        }
+        if (!station.isConnected()) {
+            throw new Error(`station ${station.getSerial()} not connected within ${CONNECT_MS / 1000} s`);
+        }
+    }
+
+    private transfer(station: RecordingStation, device: RecordingDevice, filePath: string): Promise<Transfer> {
+        const { events } = this.hooks;
+        return new Promise((resolve, reject) => {
+            const video: Buffer[] = [];
+            const audio: Buffer[] = [];
+            let meta: RecordingMetadata | undefined;
+            let timer: unknown;
+            let done = false;
+            const cancelDownload = (): void => {
+                try {
+                    station.cancelDownload(device);
+                } catch {
+                    // nothing to cancel
+                }
+            };
+            const end = (error: Error | undefined, code = 0): void => {
+                if (done) {
+                    return;
+                }
+                done = true;
+                this.clear(timer);
+                // The handlers call end() themselves; they only run after all are defined.
+                /* eslint-disable @typescript-eslint/no-use-before-define */
+                events.off('station command result', onCommand);
+                events.off('station download start', onStart);
+                events.off('station download finish', onFinish);
+                this.cancels.delete(cancel);
+                /* eslint-enable @typescript-eslint/no-use-before-define */
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve({ code, meta, video: Buffer.concat(video), audio: Buffer.concat(audio) });
+                }
+            };
+            const cancel = (): void => {
+                cancelDownload();
+                end(new Error('the adapter is stopping'));
+            };
+            const arm = (ms: number, what: string): void => {
+                this.clear(timer);
+                timer = this.later(ms, () => {
+                    cancelDownload();
+                    end(new Error(`${what} within ${ms / 1000} s`));
+                });
+            };
+            const onCommand = (
+                s: { getSerial(): string },
+                result: { command_type: number; return_code: number },
+            ): void => {
+                if (s.getSerial() !== station.getSerial() || result.command_type !== DOWNLOAD_COMMAND) {
+                    return;
+                }
+                if (result.return_code !== 0) {
+                    end(undefined, result.return_code);
+                } else {
+                    arm(TRANSFER_MS, 'no end of the download');
+                }
+            };
+            const onStart = (
+                _s: unknown,
+                d: RecordingDevice,
+                metadata: RecordingMetadata,
+                videoStream: Readable,
+                audioStream: Readable,
+            ): void => {
+                if (d.getSerial() !== device.getSerial()) {
+                    return;
+                }
+                meta = metadata;
+                arm(TRANSFER_MS, 'no end of the download');
+                videoStream.on('data', (chunk: Buffer) => video.push(chunk));
+                audioStream.on('data', (chunk: Buffer) => audio.push(chunk));
+            };
+            const onFinish = (_s: unknown, d: RecordingDevice): void => {
+                if (d.getSerial() !== device.getSerial()) {
+                    return;
+                }
+                // The streams may still hold the last chunks.
+                this.clear(timer);
+                timer = this.later(FINISH_DRAIN_MS, () => end(undefined, 0));
+            };
+            events.on('station command result', onCommand);
+            events.on('station download start', onStart);
+            events.on('station download finish', onFinish);
+            this.cancels.add(cancel);
+            arm(FIRST_ANSWER_MS, 'no answer from the HomeBase');
+            station.startDownload(device, filePath).catch((error: Error) => end(error));
+        });
+    }
+
+    private async save(folder: string, serial: string, filePath: string, transfer: Transfer): Promise<string> {
+        await fs.mkdir(folder, { recursive: true });
+        const file = path.join(folder, recordingFileName(serial, filePath, (this.hooks.now ?? (() => new Date()))()));
+        const part = `${file}.part`;
+        const rawVideo = `${file}.video`;
+        const rawAudio = `${file}.audio`;
+        try {
+            await fs.writeFile(rawVideo, transfer.video);
+            if (transfer.audio.length > 0) {
+                await fs.writeFile(rawAudio, transfer.audio);
+            }
+            if (this.closed) {
+                throw new Error('the adapter is stopping');
+            }
+            await this.mux(
+                buildMuxArgs({
+                    video: rawVideo,
+                    audio: transfer.audio.length > 0 ? rawAudio : undefined,
+                    h265: transfer.meta?.videoCodec === VideoCodec.H265,
+                    fps: transfer.meta?.videoFPS,
+                    output: part,
+                }),
+            );
+            if ((await fs.stat(part)).size === 0) {
+                throw new Error('ffmpeg wrote an empty file');
+            }
+            await fs.rename(part, file);
+            return file;
+        } finally {
+            for (const leftover of [rawVideo, rawAudio, part]) {
+                await fs.rm(leftover, { force: true });
+            }
+        }
+    }
+
+    private mux(args: string[]): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const child = (
+                this.hooks.spawn ??
+                ((command, list) => nodeSpawn(command, list, { stdio: ['ignore', 'ignore', 'pipe'] }))
+            )(this.options.ffmpeg, args);
+            this.processes.add(child);
+            let lastLine = '';
+            child.stderr?.on('data', (chunk: Buffer) => {
+                const line = chunk.toString().trim().split('\n').pop();
+                lastLine = line || lastLine;
+            });
+            const limit = this.later(MUX_LIMIT_MS, () => {
+                child.kill('SIGTERM');
+                this.later(KILL_GRACE_MS, () => {
+                    if (this.processes.has(child)) {
+                        child.kill('SIGKILL');
+                    }
+                });
+            });
+            const finish = (error?: Error): void => {
+                this.clear(limit);
+                this.processes.delete(child);
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve();
+                }
+            };
+            child.on('error', error => finish(error));
+            child.on('close', (code, signal) =>
+                finish(
+                    code === 0
+                        ? undefined
+                        : new Error(`ffmpeg ended with ${code ?? signal}${lastLine ? `: ${lastLine}` : ''}`),
+                ),
+            );
+        });
+    }
+}
