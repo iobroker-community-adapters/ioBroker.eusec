@@ -18,6 +18,7 @@
  * 9. P2P event pictures: rebuilt at a fixed 288x176, which turns larger ones into grey streaks - same.
  * 10. P2P send queue: a command that aged out stops the queue, so no later command is sent - same.
  * 11. Empty station list: the cloud can answer a stored login with empty lists instead of an error - same.
+ * 12. HomeBase 3 download: the library sends a request the station refuses (-104) - same.
  *
  * ## 1. Success code
  *
@@ -234,9 +235,25 @@
  *
  * This guards against a backend behaviour, not a library defect; keep it as long as the library
  * reuses stored tokens.
+ *
+ * ## 12. HomeBase 3 download
+ *
+ * `Station.startDownload()` sends a HomeBase 3 (T8030) download as `CMD_SET_PAYLOAD` JSON with an
+ * RSA key, which the station answers with -104; the library itself marks the branch
+ * `TODO: Implement HB3 Support!`. The HomeBase 3 takes the plain `CMD_DOWNLOAD_VIDEO` string pair
+ * (path and account id), the same request other stations get, and sends its recordings
+ * unencrypted, so no cipher is needed. Proven in forum topic 85382 (#109): every download on three
+ * cameras answered 0. For a HomeBase 3 the shim sends that request; the library's check that the
+ * camera has a download command is skipped, because the recording lives on the station and camera
+ * types the library does not know have none. Every other station gets the library's method.
+ *
+ * Remove this shim once the library downloads from a HomeBase 3 itself; development has ended, so
+ * most likely never.
  */
 
 import {
+    CommandName,
+    CommandType,
     Device,
     DeviceType,
     EufySecurity,
@@ -245,6 +262,8 @@ import {
     P2PClientProtocol,
     PropertyName,
     ResponseErrorCode,
+    Station,
+    WrongStationError,
 } from 'eufy-security-client';
 import type {
     ApiResponse,
@@ -253,7 +272,6 @@ import type {
     HTTPApiRequest,
     IndexedProperty,
     MegaResult,
-    Station,
     StationListResponse,
 } from 'eufy-security-client';
 
@@ -742,5 +760,46 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
             this.sendQueuedMessage();
         }
         return result;
+    };
+
+    // 12. Send a HomeBase 3 the plain download request it answers.
+    // Session and raw station are private in the typings; they are plain fields at runtime.
+    type DownloadStation = {
+        rawStation?: { member?: { admin_user_id?: string } };
+        p2pSession?: { sendCommandWithString: (command: object, customData: object) => void };
+    };
+    const originalStartDownload = Station.prototype.startDownload;
+
+    Station.prototype.startDownload = async function (
+        this: Station,
+        device: Device,
+        path: string,
+        cipher_id?: number,
+    ): Promise<void> {
+        if (this.getDeviceType() !== DeviceType.HB3) {
+            return originalStartDownload.call(this, device, path, cipher_id);
+        }
+        if (device.getStationSerial() !== this.getSerial()) {
+            throw new WrongStationError('Device is not managed by this station', {
+                context: { device: device.getSerial(), station: this.getSerial() },
+            });
+        }
+        const internal = this as unknown as DownloadStation;
+        const account = internal.rawStation?.member?.admin_user_id;
+        if (!internal.p2pSession || !account) {
+            throw new Error(
+                'cannot send the HomeBase 3 download command: the library has no P2P session or account id',
+            );
+        }
+        internal.p2pSession.sendCommandWithString(
+            {
+                commandType: CommandType.CMD_DOWNLOAD_VIDEO,
+                strValue: path,
+                strValueSub: account,
+                channel: device.getChannel(),
+            },
+            { command: { name: CommandName.DeviceStartDownload, value: { path } } },
+        );
+        return Promise.resolve();
     };
 };

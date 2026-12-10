@@ -2,17 +2,20 @@ import { expect } from 'chai';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import {
+    CommandName,
     CommandType,
     Device,
     DeviceType,
     EufySecurity,
     HTTPApi,
     MegaHTTPApi,
+    NotSupportedError,
     P2PClientProtocol,
     ParamType,
     PresetPositionType,
     PropertyName,
     Station,
+    WrongStationError,
 } from 'eufy-security-client';
 import type { ApiResponse, DeviceListResponse, MegaResult, StationListResponse } from 'eufy-security-client';
 
@@ -848,6 +851,78 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
             download('/media/f.jpg', buildV2Picture(400, 304).rebuiltAt288x176);
             await until(1);
             expect(pictureMessages()).to.have.length(1);
+        });
+    });
+
+    describe('HomeBase 3 download', () => {
+        const stationSerial = 'T8030P0000000000';
+        const recording = '/zx/hdd_data1/Camera04/202612/20261210082247/20261210082247.zxvideo';
+        const sent: { command: unknown; customData: unknown }[] = [];
+        const bare = <T>(prototype: T, fields: object): T =>
+            Object.assign(Object.create(prototype as object) as object, fields) as unknown as T;
+        const station = (type: DeviceType, fields: object = {}): Station =>
+            bare(Station.prototype, {
+                rawStation: { station_sn: stationSerial, device_type: type, member: { admin_user_id: 'admin-id' } },
+                p2pSession: {
+                    sendCommandWithString: (command: unknown, customData: unknown): void => {
+                        sent.push({ command, customData });
+                    },
+                },
+                ...fields,
+            });
+        // A type the library does not know (the T8B00 of the forum test): it has no download command.
+        const camera = (station_sn = stationSerial): Device =>
+            bare(Device.prototype, {
+                rawDevice: { device_sn: 'T8B00P0000000000', station_sn, device_type: 9999, device_channel: 4 },
+            });
+
+        beforeEach(() => {
+            sent.length = 0;
+        });
+
+        it('should send a HomeBase 3 the plain download command, also for an unknown camera type', async () => {
+            await station(DeviceType.HB3).startDownload(camera(), recording);
+            expect(sent).to.deep.equal([
+                {
+                    command: {
+                        commandType: CommandType.CMD_DOWNLOAD_VIDEO,
+                        strValue: recording,
+                        strValueSub: 'admin-id',
+                        channel: 4,
+                    },
+                    customData: { command: { name: CommandName.DeviceStartDownload, value: { path: recording } } },
+                },
+            ]);
+        });
+
+        it('should refuse a camera of another station', async () => {
+            const error = await station(DeviceType.HB3)
+                .startDownload(camera('T8030P9999999999'), recording)
+                .catch((e: unknown) => e);
+            expect(error).to.be.instanceOf(WrongStationError);
+            expect(sent).to.deep.equal([]);
+        });
+
+        it('should leave every other station to the library', async () => {
+            // The library's own checks run: the unknown camera type has no download command.
+            const error = await station(DeviceType.STATION)
+                .startDownload(camera(), recording)
+                .catch((e: unknown) => e);
+            expect(error).to.be.instanceOf(NotSupportedError);
+            expect(sent).to.deep.equal([]);
+        });
+
+        it('should fail with a clear message when the library internals are missing', async () => {
+            for (const fields of [
+                { p2pSession: undefined },
+                { rawStation: { station_sn: stationSerial, device_type: DeviceType.HB3 } },
+            ]) {
+                const error = (await station(DeviceType.HB3, fields)
+                    .startDownload(camera(), recording)
+                    .catch((e: unknown) => e)) as Error;
+                expect(error.message).to.include('cannot send the HomeBase 3 download command');
+            }
+            expect(sent).to.deep.equal([]);
         });
     });
 });
