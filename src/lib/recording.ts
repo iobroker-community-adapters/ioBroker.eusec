@@ -4,7 +4,7 @@ import type { Readable } from 'node:stream';
 
 import { DeviceType, VideoCodec } from 'eufy-security-client';
 
-import { clipFileName, defaultSpawn, pruneClips, runFfmpeg, type ClipProcess } from './clip';
+import { clipFileName, defaultSpawn, isSafeSerial, pruneClips, runFfmpeg, type ClipProcess } from './clip';
 
 /**
  * HomeBase 3 recordings: after a detection push, the station's own recording of the event is
@@ -33,14 +33,23 @@ export const recordingWaitMs = (clipLength: unknown): number => {
 };
 
 /**
- * The recording a push message names.
+ * The recording a push message names. The path is sent to the station as it is, so only a plain
+ * absolute path is accepted: letters, digits, `_`, `-`, `.` and `/`, no `..` segment, at most 256
+ * characters.
  *
  * @param push Push message of the library
  * @param push.file_path Path of the recording on the station, if any
  * @returns e.g. "/zx/hdd_data1/Camera06/202612/20261210082348/20261210082348.zxvideo", undefined if none
  */
-export const recordingPathOf = (push: { file_path?: unknown }): string | undefined =>
-    typeof push.file_path === 'string' && push.file_path.endsWith('.zxvideo') ? push.file_path : undefined;
+export const recordingPathOf = (push: { file_path?: unknown }): string | undefined => {
+    const filePath = push.file_path;
+    return typeof filePath === 'string' &&
+        filePath.length <= 256 &&
+        /^\/[\w./-]+\.zxvideo$/.test(filePath) &&
+        !filePath.split('/').includes('..')
+        ? filePath
+        : undefined;
+};
 
 /**
  * File name of a downloaded recording, in the scheme of the event clips so their pruning covers it.
@@ -91,7 +100,7 @@ export const detectionClipSource = (
  * @param input.video Raw video file
  * @param input.audio Raw audio file, undefined if the recording has no audio
  * @param input.h265 Whether the video is H.265
- * @param input.fps Frame rate from the download's metadata; 15 if not a positive number
+ * @param input.fps Frame rate from the download's metadata; 15 if not a number from 1 to 60
  * @param input.output Output file
  * @returns Arguments for spawn()
  */
@@ -102,7 +111,7 @@ export const buildMuxArgs = (input: {
     fps?: number;
     output: string;
 }): string[] => {
-    const fps = typeof input.fps === 'number' && Number.isFinite(input.fps) && input.fps > 0 ? input.fps : 15;
+    const fps = typeof input.fps === 'number' && input.fps >= 1 && input.fps <= 60 ? input.fps : 15;
     return [
         '-hide_banner',
         '-loglevel',
@@ -189,6 +198,11 @@ export const TRANSFER_MS = 180_000;
 export const FINISH_DRAIN_MS = 500;
 /** Longest run of ffmpeg, in ms. */
 export const MUX_LIMIT_MS = 60_000;
+/**
+ * Largest recording kept in memory, in bytes. The test recordings had 2-4 MB; 120 s at the highest
+ * quality stay far below.
+ */
+export const MAX_RECORDING_BYTES = 200 * 1024 * 1024;
 /** Number of recordings remembered to skip duplicate pushes. */
 export const SEEN_LIMIT = 100;
 
@@ -271,6 +285,10 @@ export class RecordingDownloader {
      */
     public schedule(serial: string, filePath: string): void {
         if (this.closed) {
+            return;
+        }
+        if (!isSafeSerial(serial)) {
+            this.hooks.log.warn(`No recording of device "${String(serial)}": not a valid serial number`);
             return;
         }
         // Each event arrives as two pushes (legacy and v6) naming the same recording.
@@ -414,7 +432,13 @@ export class RecordingDownloader {
                     seconds === undefined ? 'length unknown' : `${Math.round(seconds)} s long`
                 }, fetched ${Math.round(waited / 1000)} s after the event)`,
             );
-            await pruneClips(folder, serial, this.options.keep, message => hooks.log.debug(message));
+            await pruneClips(
+                folder,
+                serial,
+                this.options.keep,
+                message => hooks.log.debug(message),
+                path.basename(file),
+            );
             return 0;
         } catch (error) {
             const message = `Recording ${filePath} of device ${serial} failed: ${(error as Error).message}`;
@@ -451,6 +475,8 @@ export class RecordingDownloader {
             let meta: RecordingMetadata | undefined;
             let timer: unknown;
             let done = false;
+            let transferring = false;
+            let bytes = 0;
             const cancelDownload = (): void => {
                 try {
                     station.cancelDownload(device);
@@ -492,6 +518,28 @@ export class RecordingDownloader {
                     end(new Error(`${what} within ${ms / 1000} s`));
                 });
             };
+            // Once the HomeBase accepted the request or started sending, the whole download gets one
+            // TRANSFER_MS; the second of the two signals must not restart it.
+            const armTransfer = (): void => {
+                if (!transferring) {
+                    transferring = true;
+                    arm(TRANSFER_MS, 'no end of the download');
+                }
+            };
+            const collect =
+                (into: Buffer[]) =>
+                (chunk: Buffer): void => {
+                    if (done) {
+                        return;
+                    }
+                    bytes += chunk.length;
+                    if (bytes > MAX_RECORDING_BYTES) {
+                        cancelDownload();
+                        end(new Error(`the recording is larger than ${MAX_RECORDING_BYTES / 1024 / 1024} MB`));
+                        return;
+                    }
+                    into.push(chunk);
+                };
             const onCommand = (
                 s: { getSerial(): string },
                 result: { command_type: number; return_code: number },
@@ -502,7 +550,7 @@ export class RecordingDownloader {
                 if (result.return_code !== 0) {
                     end(undefined, result.return_code);
                 } else {
-                    arm(TRANSFER_MS, 'no end of the download');
+                    armTransfer();
                 }
             };
             const onStart = (
@@ -516,9 +564,9 @@ export class RecordingDownloader {
                     return;
                 }
                 meta = metadata;
-                arm(TRANSFER_MS, 'no end of the download');
-                videoStream.on('data', (chunk: Buffer) => video.push(chunk));
-                audioStream.on('data', (chunk: Buffer) => audio.push(chunk));
+                armTransfer();
+                videoStream.on('data', collect(video));
+                audioStream.on('data', collect(audio));
             };
             const onFinish = (_s: unknown, d: RecordingDevice): void => {
                 if (d.getSerial() !== device.getSerial()) {

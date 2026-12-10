@@ -14,6 +14,7 @@ import {
     CONNECT_MS,
     FINISH_DRAIN_MS,
     FIRST_ANSWER_MS,
+    MAX_RECORDING_BYTES,
     RETRY_MS,
     RecordingDownloader,
     SEEN_LIMIT,
@@ -84,6 +85,23 @@ describe('recording => recordingPathOf', () => {
             expect(recordingPathOf({ file_path: value }), String(value)).to.equal(undefined);
         }
         expect(recordingPathOf({})).to.equal(undefined);
+    });
+
+    it('should refuse paths that are not plain absolute paths, it sends them to the station', () => {
+        for (const value of [
+            '20261210082348.zxvideo',
+            'zx/hdd_data1/20261210082348.zxvideo',
+            '/zx/../etc/20261210082348.zxvideo',
+            '/zx/hdd_data1/a b.zxvideo',
+            '/zx/hdd_data1/a\n.zxvideo',
+            '/zx/hdd_data1/a;rm.zxvideo',
+            '/.zxvideo',
+            `/${'a'.repeat(250)}.zxvideo`,
+        ]) {
+            expect(recordingPathOf({ file_path: value }), value).to.equal(undefined);
+        }
+        expect(recordingPathOf({ file_path: `/${'a'.repeat(247)}.zxvideo` })).to.have.length(256);
+        expect(recordingPathOf({ file_path: '/zx/hdd_data1/x..y.zxvideo' })).to.equal('/zx/hdd_data1/x..y.zxvideo');
     });
 });
 
@@ -161,6 +179,25 @@ describe('recording => buildMuxArgs', () => {
             expect(buildMuxArgs({ video: 'v', h265: false, fps, output: 'o' })[6], String(fps)).to.equal('15');
         }
         expect(buildMuxArgs({ video: 'v', h265: false, fps: 25, output: 'o' })[6]).to.equal('25');
+    });
+});
+
+describe('recording => buildMuxArgs frame rate', () => {
+    const fpsOf = (fps: number | undefined): string => {
+        const args = buildMuxArgs({ video: 'v', h265: false, fps, output: 'o' });
+        return args[args.indexOf('-r') + 1];
+    };
+
+    it('should keep a frame rate from 1 to 60', () => {
+        expect(fpsOf(1)).to.equal('1');
+        expect(fpsOf(25)).to.equal('25');
+        expect(fpsOf(60)).to.equal('60');
+    });
+
+    it('should fall back to 15 for anything else', () => {
+        for (const fps of [undefined, 0, 0.5, -15, 61, 1e9, NaN, Infinity]) {
+            expect(fpsOf(fps), String(fps)).to.equal('15');
+        }
     });
 });
 
@@ -254,7 +291,7 @@ const asRecordingEvents = (emitter: EventEmitter): RecordingEvents => ({
 
 const harnesses: RecordingHarness[] = [];
 
-const createHarness = async (clipLength: unknown = 20): Promise<RecordingHarness> => {
+const createHarness = async (clipLength: unknown = 20, keep = 10): Promise<RecordingHarness> => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eusec-recording-'));
     const clock = new FakeClock();
     const events = new EventEmitter();
@@ -286,7 +323,7 @@ const createHarness = async (clipLength: unknown = 20): Promise<RecordingHarness
                 warn: m => logs.warn.push(m),
             },
         },
-        { dir, ffmpeg: 'ffmpeg', keep: 10 },
+        { dir, ffmpeg: 'ffmpeg', keep },
     );
     const harness = { downloader, clock, events, station, spawned, published, logs, dir };
     harnesses.push(harness);
@@ -400,6 +437,81 @@ describe('recording => RecordingDownloader', () => {
         expect(h.station.cancels).to.equal(1);
         expect(h.logs.warn[0]).to.include('no end of the download');
         expect(h.published).to.deep.equal([]);
+    });
+
+    it('should give the whole download 180 s from the accepted request, not again from its start', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        answer(h, 0);
+        await h.clock.advance(100_000);
+        h.events.emit(
+            'station download start',
+            h.station,
+            camera('CAM'),
+            { videoCodec: 0, videoFPS: 15 },
+            new PassThrough(),
+            new PassThrough(),
+        );
+        await h.clock.advance(TRANSFER_MS - 100_000);
+        await until(() => h.logs.warn.length === 1);
+        expect(h.station.cancels).to.equal(1);
+        expect(h.logs.warn[0]).to.include('no end of the download within 180 s');
+    });
+
+    it('should cancel a recording that grows beyond the memory limit', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        answer(h, 0);
+        const videoStream = new PassThrough();
+        h.events.emit(
+            'station download start',
+            h.station,
+            camera('CAM'),
+            { videoCodec: 0, videoFPS: 15 },
+            videoStream,
+            new PassThrough(),
+        );
+        const chunk = Buffer.alloc(1024 * 1024);
+        for (let i = 0; i <= MAX_RECORDING_BYTES / chunk.length; i++) {
+            videoStream.write(chunk);
+        }
+        await until(() => h.logs.warn.length === 1);
+        expect(h.logs.warn[0]).to.include('larger than 200 MB');
+        expect(h.station.cancels).to.equal(1);
+        h.events.emit('station download finish', h.station, camera('CAM'));
+        await h.clock.advance(FINISH_DRAIN_MS);
+        expect(h.spawned).to.deep.equal([]);
+        expect(h.published).to.deep.equal([]);
+    });
+
+    it('should refuse a serial number that is not one', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('../CAM', PATH);
+        await h.clock.advance(RECORDING_WAIT.max);
+        expect(h.station.downloads).to.deep.equal([]);
+        expect(h.logs.warn).to.deep.equal(['No recording of device "../CAM": not a valid serial number']);
+    });
+
+    it('should keep a recording whose name sorts before a newer clip', async () => {
+        const h = await createHarness(20, 1);
+        await fs.mkdir(path.join(h.dir, 'CAM'), { recursive: true });
+        await fs.writeFile(path.join(h.dir, 'CAM', 'CAM_20261210-082400.mp4'), 'x');
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        answer(h, 0);
+        send(h, 'CAM');
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed(mp4WithDuration(17));
+        await until(() => h.published.length === 1);
+        // The pruning runs after the publish.
+        let names: string[] = [];
+        for (let i = 0; i < 50 && (names = await fs.readdir(path.join(h.dir, 'CAM'))).length !== 1; i++) {
+            await flushAll();
+        }
+        expect(names).to.deep.equal(['CAM_20261210-082348.mp4']);
     });
 
     it('should ignore answers and downloads of other stations and cameras', async () => {

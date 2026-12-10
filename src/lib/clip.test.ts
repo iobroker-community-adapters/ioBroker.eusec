@@ -22,6 +22,8 @@ import {
     normalizeClipConfig,
     pruneClips,
     selectClipsToDelete,
+    isSafeSerial,
+    LEFTOVER_AGE_MS,
     type ClipHooks,
     type ClipOptions,
     type ClipProcess,
@@ -182,6 +184,29 @@ describe('clip => selectClipsToDelete', () => {
     it('should not touch files of other devices or other files', () => {
         const names = ['OTHER_20261209-070000.mp4', 'notes.txt', 'S_latest.mp4', clip(1), clip(2)];
         expect(selectClipsToDelete(names, 'S', 1)).to.deep.equal([clip(1)]);
+    });
+
+    it('should never select the protected clip and count it as one of the kept', () => {
+        // A HomeBase recording is named after the event, so it can be the oldest name in the folder.
+        const names = [clip(1), clip(2), clip(3)];
+        expect(selectClipsToDelete(names, 'S', 1, clip(1)).sort()).to.deep.equal([clip(2), clip(3)]);
+        expect(selectClipsToDelete(names, 'S', 2, clip(1))).to.deep.equal([clip(2)]);
+        expect(selectClipsToDelete(names, 'S', 3, clip(1))).to.deep.equal([]);
+        expect(selectClipsToDelete(names, 'S', 1, 'S_20261209-070009.mp4').sort()).to.deep.equal([clip(1), clip(2)]);
+    });
+});
+
+describe('clip => isSafeSerial', () => {
+    it('should accept letters and digits only', () => {
+        expect(isSafeSerial('T84A1P1025022A63')).to.equal(true);
+        expect(isSafeSerial('A')).to.equal(true);
+        expect(isSafeSerial('A'.repeat(32))).to.equal(true);
+    });
+
+    it('should refuse anything that could leave the clip folder or is no serial number', () => {
+        for (const value of ['', '..', '../T8', 'T8/x', 'T8\\x', 'T8 x', 'A'.repeat(33), 'Täst', undefined, null, 42]) {
+            expect(isSafeSerial(value), String(value)).to.equal(false);
+        }
     });
 });
 
@@ -349,6 +374,12 @@ interface Harness {
     calls: string[];
     dir: string;
 }
+
+/** Makes a file older than the age from which pruneClips treats it as left over. */
+const makeOld = async (file: string): Promise<void> => {
+    const old = new Date(Date.now() - LEFTOVER_AGE_MS - 60_000);
+    await fs.utimes(file, old, old);
+};
 
 const tempDirs: string[] = [];
 
@@ -660,6 +691,7 @@ describe('clip => ClipRecorder', () => {
         ]) {
             await fs.writeFile(path.join(folder, name), 'x');
         }
+        await makeOld(path.join(folder, `${serial}_20261208-090000.mp4.part`));
         const result = h.recorder.record(serial, 'x');
         await until(() => h.spawned.length === 1);
         await h.spawned[0].succeed();
@@ -669,6 +701,13 @@ describe('clip => ClipRecorder', () => {
             `${serial}_20261209-072018.mp4`,
             'readme.txt',
         ]);
+    });
+
+    it('should refuse a serial number that is not one, without starting anything', async () => {
+        const h = await makeHarness();
+        expect(await h.recorder.record('../evil', 'record_clip')).to.equal(undefined);
+        expect(h.spawned).to.deep.equal([]);
+        expect(h.warnings).to.deep.equal(['No clip of device "../evil": not a valid serial number']);
     });
 
     it('should kill running ffmpeg processes on close, publish nothing and remove the partial file', async () => {
@@ -1073,6 +1112,7 @@ describe('clip => pruneClips', () => {
         for (const name of names) {
             await fs.writeFile(path.join(dir, name), 'x');
         }
+        await makeOld(path.join(dir, 'S_20261209-070004.mp4.part'));
         await pruneClips(dir, 'S', 2, () => undefined);
         expect((await fs.readdir(dir)).sort()).to.deep.equal([
             'OTHER_20261209-070000.mp4',
@@ -1080,6 +1120,27 @@ describe('clip => pruneClips', () => {
             'S_20261209-070003.mp4',
             'notes.txt',
         ]);
+    });
+
+    it('should keep young partial and raw files, they may belong to a recording still running', async () => {
+        // A clip and a HomeBase recording of one camera can run at the same time; the one that ends
+        // first must not delete the files of the other.
+        const young = ['S_20261209-070004.mp4.part', 'S_20261209-070005.mp4.video', 'S_20261209-070005.mp4.audio'];
+        for (const name of young) {
+            await fs.writeFile(path.join(dir, name), 'x');
+        }
+        const almostOld = new Date(Date.now() - LEFTOVER_AGE_MS + 60_000);
+        await fs.utimes(path.join(dir, young[0]), almostOld, almostOld);
+        await pruneClips(dir, 'S', 1, () => undefined);
+        expect((await fs.readdir(dir)).sort()).to.deep.equal([...young].sort());
+    });
+
+    it('should keep the protected clip even when its name is the oldest', async () => {
+        for (const name of ['S_20261209-070001.mp4', 'S_20261209-070002.mp4']) {
+            await fs.writeFile(path.join(dir, name), 'x');
+        }
+        await pruneClips(dir, 'S', 1, () => undefined, 'S_20261209-070001.mp4');
+        expect(await fs.readdir(dir)).to.deep.equal(['S_20261209-070001.mp4']);
     });
 
     it('should log at debug level and not throw when the folder is missing', async () => {

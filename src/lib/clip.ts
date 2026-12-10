@@ -56,6 +56,15 @@ export const normalizeClipConfig = (input: { devices: string[]; duration: unknow
 export const isClipTrigger = (name: string, value: unknown): boolean =>
     value === true && (name.endsWith('Detected') || name === 'ringing');
 
+/**
+ * Whether a serial number is safe as a folder and file name: eufy serial numbers are letters and digits.
+ *
+ * @param serial Serial number of a device
+ * @returns True for 1 to 32 letters and digits
+ */
+export const isSafeSerial = (serial: unknown): serial is string =>
+    typeof serial === 'string' && /^[A-Za-z0-9]{1,32}$/.test(serial);
+
 const pad = (value: number): string => String(value).padStart(2, '0');
 
 /**
@@ -116,40 +125,62 @@ export const buildClipArgs = (input: {
 
 /**
  * Files to delete from a device's clip folder: clips beyond the newest `keep`, and leftover files of a
- * crash or kill: partial files (`.part`) and raw video/audio files (`.video`, `.audio`) of a mux. Files of other devices and other names are never selected.
+ * crash or kill: partial files (`.part`) and raw video/audio files (`.video`, `.audio`) of a mux.
+ * Files of other devices and other names are never selected.
  *
  * @param names File names in the folder
  * @param serial Serial number of the device
  * @param keep Number of clips to keep
+ * @param protect A clip that is never selected and counts as one of the kept: the one just published.
+ *     A HomeBase recording is named after the event, so it can sort before a clip recorded since.
  * @returns File names to delete
  */
-export const selectClipsToDelete = (names: string[], serial: string, keep: number): string[] => {
+export const selectClipsToDelete = (names: string[], serial: string, keep: number, protect?: string): string[] => {
     const pattern = new RegExp(
         `^${serial.replace(/[^A-Za-z0-9]/g, '\\$&')}_\\d{8}-\\d{6}\\.mp4(\\.part|\\.video|\\.audio)?$`,
     );
     const own = names.filter(name => pattern.test(name));
-    const clips = own.filter(name => name.endsWith('.mp4')).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
-    return [...own.filter(name => !name.endsWith('.mp4')), ...clips.slice(keep)];
+    const clips = own
+        .filter(name => name.endsWith('.mp4') && name !== protect)
+        .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+    const kept = protect !== undefined && own.includes(protect) ? Math.max(0, keep - 1) : keep;
+    return [...own.filter(name => !name.endsWith('.mp4')), ...clips.slice(kept)];
 };
 
 /**
- * Deletes clips beyond the newest `keep` and leftover partial files from a device's clip folder.
- * Failures are logged at debug level only: a clip that stays is no fault worth a warning.
+ * Age from which a partial or raw file counts as left over. Younger ones may belong to a clip or a
+ * recording of the same device that is still running: a livestream clip runs at most 100 s, a mux 65 s.
+ */
+export const LEFTOVER_AGE_MS = 10 * 60_000;
+
+/**
+ * Deletes clips beyond the newest `keep` and leftover partial and raw files older than
+ * LEFTOVER_AGE_MS from a device's clip folder. Failures are logged at debug level only: a clip that
+ * stays is no fault worth a warning.
  *
  * @param folder Clip folder of the device
  * @param serial Serial number of the device
  * @param keep Number of clips to keep
  * @param debug Debug logger
+ * @param protect File name of the clip just published, never deleted
  */
 export const pruneClips = async (
     folder: string,
     serial: string,
     keep: number,
     debug: (message: string) => void,
+    protect?: string,
 ): Promise<void> => {
     try {
-        for (const name of selectClipsToDelete(await fs.readdir(folder), serial, keep)) {
-            await fs.unlink(path.join(folder, name)).catch((error: Error) => {
+        for (const name of selectClipsToDelete(await fs.readdir(folder), serial, keep, protect)) {
+            const file = path.join(folder, name);
+            if (!name.endsWith('.mp4')) {
+                const stat = await fs.stat(file).catch(() => undefined);
+                if (!stat || Date.now() - stat.mtimeMs < LEFTOVER_AGE_MS) {
+                    continue;
+                }
+            }
+            await fs.unlink(file).catch((error: Error) => {
                 debug(`Cannot delete old clip ${name}: ${error.message}`);
             });
         }
@@ -380,6 +411,10 @@ export class ClipRecorder {
         if (this.closed) {
             return Promise.resolve(undefined);
         }
+        if (!isSafeSerial(serial)) {
+            this.hooks.log.warn(`No clip of device "${String(serial)}": not a valid serial number`);
+            return Promise.resolve(undefined);
+        }
         if (this.running.has(serial)) {
             this.hooks.log.debug(`Clip of device ${serial} is already being recorded, ${reason} ignored`);
             return Promise.resolve(undefined);
@@ -474,7 +509,13 @@ export class ClipRecorder {
             part = undefined;
             await hooks.publish(serial, file);
             hooks.log.info(`Clip of device ${serial} saved to ${file} (${reason})`);
-            await pruneClips(folder, serial, this.options.keep, message => this.hooks.log.debug(message));
+            await pruneClips(
+                folder,
+                serial,
+                this.options.keep,
+                message => hooks.log.debug(message),
+                path.basename(file),
+            );
             return file;
         } catch (error) {
             const message = `Clip of device ${serial} failed: ${(error as Error).message}`;
