@@ -228,6 +228,8 @@ export class RecordingDownloader {
     private readonly timers = new Set<unknown>();
     private readonly cancels = new Set<() => void>();
     private readonly processes = new Set<ClipProcess>();
+    private readonly seen = new Set<string>();
+    private readonly queues = new Map<string, Promise<void>>();
     private closed = false;
 
     public constructor(
@@ -236,7 +238,8 @@ export class RecordingDownloader {
     ) {}
 
     /**
-     * Fetches the recording a push named once it should be finished.
+     * Fetches the recording a push named once it should be finished. Each path is fetched once, however
+     * many pushes name it.
      *
      * @param serial Serial number of the camera
      * @param filePath Path of the recording on the HomeBase
@@ -245,14 +248,69 @@ export class RecordingDownloader {
         if (this.closed) {
             return;
         }
+        // Each event arrives as two pushes (legacy and v6) naming the same recording.
+        if (this.seen.has(filePath)) {
+            this.hooks.log.debug(`Recording ${filePath} of device ${serial} is already scheduled`);
+            return;
+        }
+        this.seen.add(filePath);
+        if (this.seen.size > SEEN_LIMIT) {
+            this.seen.delete(this.seen.values().next().value as string);
+        }
         void this.hooks
             .clipLength(serial)
             .catch(() => undefined)
             .then(clipLength => {
                 const wait = recordingWaitMs(clipLength);
                 this.hooks.log.debug(`Recording ${filePath} of device ${serial} is fetched in ${wait / 1000} s`);
-                this.later(wait, () => void this.fetch(serial, filePath, wait));
+                this.later(wait, () => this.enqueue(serial, filePath, wait, true));
             });
+    }
+
+    /**
+     * Queues a download behind the other downloads of the camera's station: a station sends one
+     * recording at a time.
+     *
+     * @param serial Serial number of the camera
+     * @param filePath Path of the recording on the HomeBase
+     * @param waited ms since the push
+     * @param retryMissing Whether a -111 answer gets one more attempt
+     */
+    private enqueue(serial: string, filePath: string, waited: number, retryMissing: boolean): void {
+        void (async () => {
+            let station: string;
+            try {
+                station = (await this.hooks.getDevice(serial)).getStationSerial();
+            } catch (error) {
+                this.hooks.log.warn(`Recording ${filePath} of device ${serial} failed: ${(error as Error).message}`);
+                return;
+            }
+            const job = (this.queues.get(station) ?? Promise.resolve()).then(async () => {
+                if (this.closed) {
+                    return;
+                }
+                const code = await this.fetch(serial, filePath, waited);
+                if (code !== MISSING_CODE) {
+                    return;
+                }
+                if (retryMissing) {
+                    this.hooks.log.debug(
+                        `Recording ${filePath} of device ${serial} is not on the HomeBase yet, asking again in ${RETRY_MS / 1000} s`,
+                    );
+                    this.later(RETRY_MS, () => this.enqueue(serial, filePath, waited + RETRY_MS, false));
+                } else {
+                    this.hooks.log.info(
+                        `Recording ${filePath} of device ${serial} is not on the HomeBase (answer ${MISSING_CODE}), no clip`,
+                    );
+                }
+            });
+            this.queues.set(station, job);
+            void job.then(() => {
+                if (this.queues.get(station) === job) {
+                    this.queues.delete(station);
+                }
+            });
+        })();
     }
 
     /** Ends every waiting and running download without waiting for it; called on unload. */

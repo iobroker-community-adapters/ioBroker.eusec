@@ -14,7 +14,9 @@ import {
     CONNECT_MS,
     FINISH_DRAIN_MS,
     FIRST_ANSWER_MS,
+    RETRY_MS,
     RecordingDownloader,
+    SEEN_LIMIT,
     TRANSFER_MS,
     type RecordingDevice,
     type RecordingEvents,
@@ -511,5 +513,83 @@ describe('recording => RecordingDownloader', () => {
         expect(h.logs.warn[0]).to.include('did not finish within 60 seconds');
         expect(h.published).to.deep.equal([]);
         expect(await fs.readdir(path.join(h.dir, 'CAM'))).to.deep.equal([]);
+    });
+
+    const PATH2 = PATH.replace(/082348/g, '082400');
+
+    it('should download a path named by two pushes once', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        expect(h.station.downloads).to.deep.equal([PATH]);
+        expect(h.logs.debug.some(l => l.includes('already'))).to.equal(true);
+    });
+
+    it('should download two recordings of one station one after the other', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        h.downloader.schedule('CAM2', PATH2);
+        await h.clock.advance(35_000);
+        expect(h.station.downloads).to.deep.equal([PATH]);
+        answer(h, 0);
+        send(h, 'CAM');
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed(mp4WithDuration(17));
+        await until(() => h.station.downloads.length === 2);
+        expect(h.station.downloads).to.deep.equal([PATH, PATH2]);
+    });
+
+    it('should go on with the queue after a failed download', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        h.downloader.schedule('CAM2', PATH2);
+        await h.clock.advance(35_000);
+        answer(h, -104);
+        await until(() => h.station.downloads.length === 2);
+        expect(h.station.downloads).to.deep.equal([PATH, PATH2]);
+    });
+
+    it('should ask once more 30 s after -111, then succeed', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        answer(h, -111);
+        await h.clock.advance(RETRY_MS - 1);
+        expect(h.station.downloads).to.deep.equal([PATH]);
+        await h.clock.advance(1);
+        expect(h.station.downloads).to.deep.equal([PATH, PATH]);
+        answer(h, 0);
+        send(h, 'CAM');
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed(mp4WithDuration(17));
+        await until(() => h.published.length === 1);
+        expect(h.logs.info.some(l => l.includes('65 s after the event'))).to.equal(true);
+    });
+
+    it('should log at info level and give up after -111 twice', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        answer(h, -111);
+        await h.clock.advance(RETRY_MS);
+        answer(h, -111);
+        await until(() => h.logs.info.length === 1);
+        expect(h.logs.info[0]).to.include('not on the HomeBase');
+        expect(h.logs.warn).to.deep.equal([]);
+        await h.clock.advance(200_000);
+        expect(h.station.downloads).to.deep.equal([PATH, PATH]);
+    });
+
+    it('should forget the oldest paths beyond the limit', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        for (let i = 0; i < SEEN_LIMIT; i++) {
+            h.downloader.schedule('CAM', `/zx/x/${i}.zxvideo`);
+        }
+        h.downloader.schedule('CAM', PATH);
+        expect(h.logs.debug.filter(l => l.includes('already'))).to.deep.equal([]);
     });
 });
