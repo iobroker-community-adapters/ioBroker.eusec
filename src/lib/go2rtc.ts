@@ -103,6 +103,22 @@ export const buildPlayerUrl = (hostname: string, port: number, stream: string, s
     `${secure ? 'https' : 'http'}://${hostname}:${port}/${PLAYER_PAGE}?src=${encodeURIComponent(stream)}&${PLAYER_QUERY}`;
 
 /**
+ * Recognises the line Go's http server writes to stderr when a TLS handshake of the https player
+ * fails - typically a browser that does not trust the certificate yet. That is no fault of go2rtc,
+ * and browsers retry, so it must not reach the log as an error.
+ *
+ * @param line One line of go2rtc's stderr
+ * @returns The address of the client and whether it refused the certificate (rather than just
+ *     closing the connection), or undefined for any other line
+ */
+export const tlsHandshakeClient = (line: string): { client: string; certificateRefused: boolean } | undefined => {
+    const match = /http: TLS handshake error from \[?([^\]\s]+?)\]?:\d+: (.*)$/.exec(line);
+    return match
+        ? { client: match[1], certificateRefused: /remote error: tls: .*certificate/.test(match[2]) }
+        : undefined;
+};
+
+/**
  * Checks the port of the https player. It gets a listener of its own next to the plain API port,
  * because the adapter, its clips and the livestream ingest talk to go2rtc over plain http there.
  *

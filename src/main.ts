@@ -75,6 +75,7 @@ import {
     httpsPortProblem,
     pickHostAddress,
     streamToGo2rtcFailed,
+    tlsHandshakeClient,
 } from './lib/go2rtc';
 import { removeTlsFiles, writeTlsFiles } from './lib/go2rtcTls';
 import { renderStreamOverview, type StreamInfo } from './lib/overview';
@@ -148,6 +149,8 @@ export class euSec extends Adapter {
     private clips: ClipRecorder | undefined = undefined;
     /** Port of the https listener of go2rtc, set once its certificate files are written. */
     private httpsPort: number | undefined = undefined;
+    /** Clients that refused the certificate of the https player, told about once each. */
+    private readonly tlsRefusedClients = new Set<string>();
     private clipConfig: ClipConfig = { devices: [], duration: 15, keep: 10 };
     /** Devices whose on-demand stop waits for the end of their talkback. */
     private readonly stopsAfterTalkback = new Set<string>();
@@ -668,8 +671,21 @@ export class euSec extends Adapter {
             this.log.info(`go2rtc: ${data}`);
         });
         go2rtc.stderr.setEncoding('utf8');
-        go2rtc.stderr.on('data', data => {
-            this.log[this.terminating ? 'info' : 'error'](`go2rtc error: ${data}`);
+        go2rtc.stderr.on('data', (data: string) => {
+            for (const line of data.split('\n').filter(line => line.trim() !== '')) {
+                const handshake = tlsHandshakeClient(line);
+                if (handshake === undefined) {
+                    this.log[this.terminating ? 'info' : 'error'](`go2rtc error: ${line}`);
+                    continue;
+                }
+                this.log.debug(`go2rtc: ${line}`);
+                if (handshake.certificateRefused && !this.tlsRefusedClients.has(handshake.client)) {
+                    this.tlsRefusedClients.add(handshake.client);
+                    this.log.warn(
+                        `The device at ${handshake.client} does not accept the certificate of the https player. Open a player URL once in the browser of that device and accept the certificate, or choose a certificate it trusts`,
+                    );
+                }
+            }
         });
         go2rtc.on('close', exitcode => {
             this.go2rtcProcess = undefined;

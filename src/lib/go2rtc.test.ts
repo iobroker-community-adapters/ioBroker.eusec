@@ -8,6 +8,7 @@ import {
     httpsPortProblem,
     pickHostAddress,
     streamToGo2rtcFailed,
+    tlsHandshakeClient,
 } from './go2rtc';
 
 const fulfilled = (): PromiseSettledResult<void> => ({ status: 'fulfilled', value: undefined });
@@ -78,6 +79,41 @@ describe('go2rtc => httpsPortProblem', () => {
         expect(httpsPortProblem(8555, ['1984', '8554', '8443', '8555']))
             .to.be.a('string')
             .and.contain('8555');
+    });
+});
+
+describe('go2rtc => tlsHandshakeClient', () => {
+    it('should return the IPv4 address of a client that refused the certificate', () => {
+        expect(
+            tlsHandshakeClient(
+                '2026/12/10 08:44:37 http: TLS handshake error from 192.168.178.202:59574: remote error: tls: unknown certificate',
+            ),
+        ).to.deep.equal({ client: '192.168.178.202', certificateRefused: true });
+        expect(
+            tlsHandshakeClient(
+                '2026/12/10 08:44:37 http: TLS handshake error from 10.0.0.5:1: remote error: tls: bad certificate',
+            ),
+        ).to.deep.equal({ client: '10.0.0.5', certificateRefused: true });
+    });
+
+    it('should not call a connection closed during the handshake a refused certificate', () => {
+        expect(
+            tlsHandshakeClient('2026/12/10 08:44:37 http: TLS handshake error from [fe80::1]:443: EOF'),
+        ).to.deep.equal({
+            client: 'fe80::1',
+            certificateRefused: false,
+        });
+        expect(
+            tlsHandshakeClient(
+                '2026/12/10 08:44:37 http: TLS handshake error from 192.168.178.9:5000: tls: first record does not look like a TLS handshake',
+            ),
+        ).to.deep.equal({ client: '192.168.178.9', certificateRefused: false });
+    });
+
+    it('should ignore every other line of go2rtc', () => {
+        expect(tlsHandshakeClient('2026/12/10 08:44:37 panic: runtime error')).to.equal(undefined);
+        expect(tlsHandshakeClient('')).to.equal(undefined);
+        expect(tlsHandshakeClient('http: TLS handshake error from')).to.equal(undefined);
     });
 });
 
