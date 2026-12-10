@@ -59,7 +59,7 @@ After a detection, the adapter records a few seconds of the camera's livestream 
 writes its path into the state `clip_path` of the device. A script can then send the clip, for
 example with the telegram adapter. Clips need go2rtc.
 
-- **Devices that record a clip on every detection:** serial numbers of the cameras that record
+- **Devices that record a clip on every detection:** the cameras that record
   automatically on every detection (motion, person, pet, sound, ringing and more). Which detections a
   camera reports is set in the eufy app.
 - **Clip length:** 5 to 60 seconds, default 15.
@@ -69,8 +69,9 @@ Writing the state `record_clip` of a camera starts a clip at once, whether the c
 not. The clips are stored in `iobroker-data/eusec.<instance>/clips/<serial>/`.
 
 The clip starts when the livestream is up, about 1 to 3 seconds after the detection, so the moment
-of the detection itself is not in it. A camera with a compatibility stream records that stream
-(720p H.264). If the maximum livestream duration leaves too little time for the clip, the clip is
+of the detection itself is not in it. A clip keeps the video format the camera sends, so a camera
+that streams H.265 gives H.265 clips, and not every phone or player can show those. A camera with a
+compatibility stream records that stream (720p H.264), which plays everywhere. If the maximum livestream duration leaves too little time for the clip, the clip is
 shortened so that it ends about 3 seconds before the livestream does.
 
 Without "Start livestreams on demand", a clip of a camera that is not streaming starts its
