@@ -32,6 +32,7 @@ import {
     ensureError,
     LogLevel,
     TFCardStatus,
+    type PushMessage,
 } from 'eufy-security-client';
 import { getAlpha2Code as getCountryCode } from 'i18n-iso-countries';
 import { isValid as isValidLanguageCode } from '@cospired/i18n-iso-languages';
@@ -88,6 +89,7 @@ import {
 } from './lib/quality';
 import { createVideoFilter, streamToGo2rtc } from './lib/video';
 import { OnDemandStreams, startUntilDelivered } from './lib/ondemand';
+import { RecordingDownloader, detectionClipSource, recordingPathOf } from './lib/recording';
 import { ClipRecorder, fetchStreamCounts, isClipTrigger, normalizeClipConfig, type ClipConfig } from './lib/clip';
 import {
     buildSerialOptions,
@@ -147,6 +149,7 @@ export class euSec extends Adapter {
     /** Feeds go2rtc on request instead of pushing, see the setting "Start livestreams on demand". */
     private onDemand: OnDemandStreams | undefined = undefined;
     private clips: ClipRecorder | undefined = undefined;
+    private recordings: RecordingDownloader | undefined = undefined;
     /** Port of the https listener of go2rtc, set once its certificate files are written. */
     private httpsPort: number | undefined = undefined;
     /** Clients that refused the certificate of the https player, told about once each. */
@@ -417,6 +420,40 @@ export class euSec extends Adapter {
                 this.onDevicePropertyChanged(device, name, value),
             );
 
+            if (this.clipConfig.devices.length > 0) {
+                this.recordings = new RecordingDownloader(
+                    {
+                        getDevice: serial => this.eufy.getDevice(serial),
+                        getStation: serial => this.eufy.getStation(serial),
+                        clipLength: async serial => {
+                            const device = await this.eufy.getDevice(serial);
+                            return device.hasProperty(PropertyName.DeviceRecordingClipLength)
+                                ? device.getPropertyValue(PropertyName.DeviceRecordingClipLength)
+                                : undefined;
+                        },
+                        // The library's emitter is typed per event; the downloader only needs on/off.
+                        events: {
+                            on: (event, listener) => this.eufy.on(event as never, listener as never),
+                            off: (event, listener) => this.eufy.off(event as never, listener as never),
+                        },
+                        publish: (serial, file) => this.publishClip(serial, file),
+                        setTimeout: (callback, ms) => this.setTimeout(callback, ms),
+                        clearTimeout: timer => this.clearTimeout(timer as ioBroker.Timeout | undefined),
+                        log: {
+                            debug: message => this.logger.debug(message),
+                            info: message => this.logger.info(message),
+                            warn: message => this.logger.warn(message),
+                        },
+                    },
+                    {
+                        dir: path.join(getAbsoluteInstanceDataDir(this), 'clips'),
+                        ffmpeg: pathToFfmpeg || 'ffmpeg',
+                        keep: this.clipConfig.keep,
+                    },
+                );
+                this.eufy.on('push message', (message: PushMessage) => void this.onRecordingPush(message));
+            }
+
             this.eufy.on('station command result', (station: Station, result: CommandResult) =>
                 this.onStationCommandResult(station, result),
             );
@@ -590,13 +627,7 @@ export class euSec extends Adapter {
                         startLivestream: serial => this.startLivestream(serial),
                         stopLivestream: serial => this.stopLivestream(serial),
                         streamCounts: names => fetchStreamCounts(Number(this.config.go2rtc_api_port), names),
-                        publish: async (serial, file) => {
-                            const device = await this.eufy.getDevice(serial);
-                            await this.setStateAsync(device.getStateID(DeviceStateID.CLIP_PATH), {
-                                val: file,
-                                ack: true,
-                            });
-                        },
+                        publish: (serial, file) => this.publishClip(serial, file),
                         setTimeout: (callback, ms) => this.setTimeout(callback, ms),
                         clearTimeout: timer => this.clearTimeout(timer as ioBroker.Timeout | undefined),
                         log: {
@@ -746,6 +777,7 @@ export class euSec extends Adapter {
             // into a shutting down adapter.
             this.terminating = true;
             this.clips?.close();
+            this.recordings?.close();
             this.stopGo2rtc();
             await this.onDemand?.close().catch(() => {});
             for (const talkback of this.talkbacks.values()) {
@@ -1689,14 +1721,16 @@ export class euSec extends Adapter {
     }
 
     private async onDevicePropertyChanged(device: Device, name: string, value: PropertyValue): Promise<void> {
-        if (
-            this.clips &&
-            isClipTrigger(name, value) &&
-            this.clipConfig.devices.includes(device.getSerial()) &&
-            device.hasCommand(CommandName.DeviceStartLivestream)
-        ) {
-            // Runs for the length of the clip, so it is not awaited here.
-            void this.clips.record(device.getSerial(), name);
+        if (isClipTrigger(name, value) && this.clipConfig.devices.includes(device.getSerial())) {
+            const source = detectionClipSource(
+                await this.stationTypeOf(device.getSerial()),
+                device.hasCommand(CommandName.DeviceStartLivestream),
+            );
+            // A camera on a HomeBase 3 gets the HomeBase's recording from its push instead.
+            if (source === 'livestream' && this.clips) {
+                // Runs for the length of the clip, so it is not awaited here.
+                void this.clips.record(device.getSerial(), name);
+            }
         }
         if (await setPropertyState(this, device.getStateID(convertCamelCaseToSnakeCase(name)), name, value)) {
             if (name === PropertyName.DeviceRTSPStream && value === false) {
@@ -1844,6 +1878,39 @@ export class euSec extends Adapter {
             // Only feeds a warning - it must never keep a livestream from starting.
             this.logger.debug(`Device: ${device.getSerial()} - Could not determine the video streaming quality`, error);
         }
+    }
+
+    /** Makes a finished clip or recording known in clip_path. */
+    private async publishClip(serial: string, file: string): Promise<void> {
+        const device = await this.eufy.getDevice(serial);
+        await this.setStateAsync(device.getStateID(DeviceStateID.CLIP_PATH), { val: file, ack: true });
+    }
+
+    /** Device type of a device's station, -1 if it cannot be determined. */
+    private async stationTypeOf(serial: string): Promise<number> {
+        try {
+            const device = await this.eufy.getDevice(serial);
+            return (await this.eufy.getStation(device.getStationSerial())).getDeviceType();
+        } catch {
+            return -1;
+        }
+    }
+
+    /** Schedules the HomeBase 3 recording a detection push names, for cameras listed for clips. */
+    private async onRecordingPush(push: PushMessage): Promise<void> {
+        const serial = push.device_sn;
+        if (!this.recordings || !serial || serial === push.station_sn || !this.clipConfig.devices.includes(serial)) {
+            return;
+        }
+        if (detectionClipSource(await this.stationTypeOf(serial), false) !== 'recording') {
+            return;
+        }
+        const filePath = recordingPathOf(push);
+        if (!filePath) {
+            this.logger.debug(`Push of device ${serial} names no recording, nothing to download`);
+            return;
+        }
+        this.recordings.schedule(serial, filePath);
     }
 
     private async startLivestream(device_sn: string): Promise<boolean> {
