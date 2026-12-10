@@ -77,7 +77,7 @@ compatibility stream records that stream (720p H.264), which plays everywhere. I
 shortened so that it ends about 3 seconds before the livestream does.
 
 Cameras on a HomeBase 3 (T8030) get the HomeBase's own recording instead of a livestream clip. It is
-complete from the start of the event and arrives about 30 to 90 seconds after it: the adapter waits
+complete from the start of the event and arrives about 30 seconds to 3 minutes after it: the adapter waits
 for the camera's clip length plus 15 seconds (90 seconds if the camera does not report one), then
 downloads the recording and writes its path into `clip_path`, like a clip. "Clip length" does not
 apply to these cameras, "Clips kept per device" does. Writing `record_clip` still records a clip
@@ -85,7 +85,7 @@ from the livestream, because the HomeBase has no recording for a manual request.
 no recording of the event, for example because it does not record in its current mode, the log
 says so at info level and `clip_path` stays as it is.
 
-Without "Start livestreams on demand", a clip of a camera that is not streaming starts its
+Without "Start livestreams on demand", a livestream clip of a camera that is not streaming starts its
 livestream and stops it again afterwards, unless somebody else watches it by then. On a battery
 camera every clip therefore costs battery. A station carries one livestream at a time: while it
 streams another of its cameras, the clip is skipped and the log says so (info level).
