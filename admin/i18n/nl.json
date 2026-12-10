@@ -298,5 +298,13 @@
     "Clip length": "Cliplengte",
     "Between 5 and 60 seconds": "Tussen 5 en 60 seconden",
     "Clips kept per device": "Bewaarde clips per apparaat",
-    "Between 1 and 100": "Tussen 1 en 100"
+    "Between 1 and 100": "Tussen 1 en 100",
+    "Serve the player over https": "Speler via https aanbieden",
+    "httpsHelp": "Voor een visualisatie die via https wordt geopend en een speler op gewoon http blokkeert. go2rtc biedt de speler dan ook via https aan op een eigen poort, met de hier uit de systeeminstellingen gekozen certificaten, en de livestream-statussen verwijzen daarheen; gewoon http op de API-poort blijft beschikbaar. De hostnaam in de URL's moet bij het certificaat passen, en een zelfondertekend certificaat moet op elk apparaat één keer worden geaccepteerd door een speler-URL in de browser te openen.",
+    "HTTPS port": "HTTPS-poort",
+    "Between 1 and 65535 and different from the other go2rtc ports": "Tussen 1 en 65535 en anders dan de andere go2rtc-poorten",
+    "Public certificate": "Openbaar certificaat",
+    "Private key": "Privésleutel",
+    "Chained certificate": "Certificaatketen",
+    "Required for https": "Vereist voor https"
 }

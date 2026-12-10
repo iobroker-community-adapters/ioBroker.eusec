@@ -90,16 +90,36 @@ export const compatStreamSource = (serial: string): string =>
  * Builds the URL of the livestream player page. The page is served by go2rtc itself, because
  * go2rtc answers a WebSocket from a different origin with "403 Forbidden".
  *
- * Plain http on purpose: the adapter never configures TLS for go2rtc, and go2rtc ignores
- * api.tls_listen without a certificate, so an https URL could not work.
+ * https only when go2rtc really serves the API over TLS: go2rtc ignores api.tls_listen without a
+ * certificate, so an https URL could not work then.
  *
  * @param hostname Host go2rtc is reachable at
- * @param apiPort Port of the go2rtc API
+ * @param port Port of the go2rtc API, or of its TLS listener when secure
  * @param stream Name of the go2rtc stream to play, see go2rtcStreamName()
+ * @param secure Whether the player is served over https
  * @returns The URL of the player page for that stream
  */
-export const buildPlayerUrl = (hostname: string, apiPort: number, stream: string): string =>
-    `http://${hostname}:${apiPort}/${PLAYER_PAGE}?src=${encodeURIComponent(stream)}&${PLAYER_QUERY}`;
+export const buildPlayerUrl = (hostname: string, port: number, stream: string, secure = false): string =>
+    `${secure ? 'https' : 'http'}://${hostname}:${port}/${PLAYER_PAGE}?src=${encodeURIComponent(stream)}&${PLAYER_QUERY}`;
+
+/**
+ * Checks the port of the https player. It gets a listener of its own next to the plain API port,
+ * because the adapter, its clips and the livestream ingest talk to go2rtc over plain http there.
+ *
+ * @param port Configured https port, a number or a numeric string
+ * @param usedPorts Ports go2rtc listens on already
+ * @returns Why the port cannot be used, or undefined when it can
+ */
+export const httpsPortProblem = (port: unknown, usedPorts: unknown[]): string | undefined => {
+    const value = typeof port === 'number' || (typeof port === 'string' && port.trim() !== '') ? Number(port) : NaN;
+    if (!Number.isInteger(value) || value < 1 || value > 65535) {
+        return `the https port must be a whole number between 1 and 65535, not "${String(port)}"`;
+    }
+    if (usedPorts.some(used => Number(used) === value)) {
+        return `the https port ${value} is already used by another go2rtc port`;
+    }
+    return undefined;
+};
 
 /**
  * Builds the RTSP URL go2rtc serves a stream at.

@@ -298,5 +298,13 @@
     "Clip length": "Clip length",
     "Between 5 and 60 seconds": "Between 5 and 60 seconds",
     "Clips kept per device": "Clips kept per device",
-    "Between 1 and 100": "Between 1 and 100"
+    "Between 1 and 100": "Between 1 and 100",
+    "Serve the player over https": "Serve the player over https",
+    "httpsHelp": "For a visualisation opened over https, which blocks a player on plain http. go2rtc then also serves the player over https on its own port, with the certificates chosen here from the system settings, and the livestream states point there; plain http on the API port stays available. The host name in the URLs must match the certificate, and a self-signed certificate has to be accepted once on each device by opening a player URL in its browser.",
+    "HTTPS port": "HTTPS port",
+    "Between 1 and 65535 and different from the other go2rtc ports": "Between 1 and 65535 and different from the other go2rtc ports",
+    "Public certificate": "Public certificate",
+    "Private key": "Private key",
+    "Chained certificate": "Chained certificate",
+    "Required for https": "Required for https"
 }

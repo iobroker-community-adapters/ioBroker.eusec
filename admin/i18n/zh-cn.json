@@ -298,5 +298,13 @@
     "Clip length": "剪辑时长",
     "Between 5 and 60 seconds": "5 到 60 秒之间",
     "Clips kept per device": "每台设备保留的剪辑数",
-    "Between 1 and 100": "1 到 100 之间"
+    "Between 1 and 100": "1 到 100 之间",
+    "Serve the player over https": "通过 https 提供播放器",
+    "httpsHelp": "用于通过 https 打开的可视化界面，它会阻止普通 http 的播放器。此时 go2rtc 会在单独的端口上额外通过 https 提供播放器，使用此处从系统设置中选择的证书，livestream 状态也会指向该地址；API 端口上的普通 http 仍然可用。URL 中的主机名必须与证书匹配，自签名证书需要在每台设备的浏览器中打开一次播放器 URL 并接受。",
+    "HTTPS port": "HTTPS 端口",
+    "Between 1 and 65535 and different from the other go2rtc ports": "介于 1 和 65535 之间，且不同于 go2rtc 的其他端口",
+    "Public certificate": "公共证书",
+    "Private key": "私钥",
+    "Chained certificate": "证书链",
+    "Required for https": "https 必需"
 }

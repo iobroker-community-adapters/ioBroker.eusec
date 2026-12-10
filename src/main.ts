@@ -72,9 +72,11 @@ import {
     buildRtspUrl,
     compatStreamSource,
     go2rtcStreamName,
+    httpsPortProblem,
     pickHostAddress,
     streamToGo2rtcFailed,
 } from './lib/go2rtc';
+import { removeTlsFiles, writeTlsFiles } from './lib/go2rtcTls';
 import { renderStreamOverview, type StreamInfo } from './lib/overview';
 import {
     fixedStreamingQualities,
@@ -144,6 +146,8 @@ export class euSec extends Adapter {
     /** Feeds go2rtc on request instead of pushing, see the setting "Start livestreams on demand". */
     private onDemand: OnDemandStreams | undefined = undefined;
     private clips: ClipRecorder | undefined = undefined;
+    /** Port of the https listener of go2rtc, set once its certificate files are written. */
+    private httpsPort: number | undefined = undefined;
     private clipConfig: ClipConfig = { devices: [], duration: 15, keep: 10 };
     /** Devices whose on-demand stop waits for the end of their talkback. */
     private readonly stopsAfterTalkback = new Set<string>();
@@ -493,6 +497,14 @@ export class euSec extends Adapter {
                     },
                     streams: {},
                 };
+                const https = await this.prepareHttps();
+                if (https) {
+                    go2rtcConfig.api.tls_listen = `:${https.port}`;
+                    go2rtcConfig.api.tls_cert = https.cert;
+                    go2rtcConfig.api.tls_key = https.key;
+                    this.httpsPort = https.port;
+                    this.logger.info(`Livestream player served over https on port ${https.port}`);
+                }
                 if (this.config.go2rtc_rtsp_username !== '' && this.config.go2rtc_rtsp_password !== '') {
                     go2rtcConfig.rtsp.username = this.config.go2rtc_rtsp_username;
                     go2rtcConfig.rtsp.password = this.config.go2rtc_rtsp_password;
@@ -607,6 +619,7 @@ export class euSec extends Adapter {
                     ['udpPort', this.config.go2rtc_srtp_port],
                     ['tcpPort', this.config.go2rtc_webrtc_port],
                     ['udpPort', this.config.go2rtc_webrtc_port],
+                    ['tcpPort', this.httpsPort ?? 0],
                 ] as const) {
                     if (Number(port) > 0) {
                         void registerUsedResource(this, type, { port: Number(port) });
@@ -1015,12 +1028,9 @@ export class euSec extends Adapter {
                     name: device.getName(),
                     model: device.getModel(),
                     station: station?.getName() ?? device.getStationSerial(),
-                    playerUrl: buildPlayerUrl(this.config.hostname, this.config.go2rtc_api_port, streamName),
+                    playerUrl: this.playerUrl(streamName),
                     rtspUrl: buildRtspUrl(this.config.hostname, this.config.go2rtc_rtsp_port, streamName),
-                    originalPlayerUrl:
-                        streamName !== serial
-                            ? buildPlayerUrl(this.config.hostname, this.config.go2rtc_api_port, serial)
-                            : undefined,
+                    originalPlayerUrl: streamName !== serial ? this.playerUrl(serial) : undefined,
                 });
             }
         } catch (error) {
@@ -1983,6 +1993,64 @@ export class euSec extends Adapter {
     }
 
     /**
+     * Builds the player URL of a go2rtc stream: https when go2rtc serves the player over TLS.
+     *
+     * @param streamName Name of the go2rtc stream
+     * @returns The URL of the player page
+     */
+    private playerUrl(streamName: string): string {
+        return this.httpsPort
+            ? buildPlayerUrl(this.config.hostname, this.httpsPort, streamName, true)
+            : buildPlayerUrl(this.config.hostname, this.config.go2rtc_api_port, streamName);
+    }
+
+    /**
+     * Prepares the https listener of go2rtc: checks its port and writes the chosen certificates
+     * into files. Any problem leaves the player on plain http with a warning, and a switched off
+     * https removes the files, so no private key stays on disk.
+     *
+     * @returns Port and certificate files for go2rtc, or undefined to serve plain http only
+     */
+    private async prepareHttps(): Promise<{ port: number; cert: string; key: string } | undefined> {
+        const dir = getAbsoluteInstanceDataDir(this);
+        const off = async (reason?: string, error?: unknown): Promise<undefined> => {
+            if (reason) {
+                this.logger.warn(
+                    `The livestream player stays on plain http: ${reason}`,
+                    ...(error === undefined ? [] : [error]),
+                );
+            }
+            await removeTlsFiles(dir).catch(removeError =>
+                this.logger.warn('Could not remove the certificate files of go2rtc', removeError),
+            );
+            return undefined;
+        };
+        if (!this.config.go2rtc_https) {
+            return off();
+        }
+        const problem = httpsPortProblem(this.config.go2rtc_https_port, [
+            this.config.go2rtc_api_port,
+            this.config.go2rtc_rtsp_port,
+            this.config.go2rtc_srtp_port,
+            this.config.go2rtc_webrtc_port,
+        ]);
+        if (problem) {
+            return off(problem);
+        }
+        try {
+            const [certs] = await this.getCertificatesAsync(
+                this.config.certPublic || undefined,
+                this.config.certPrivate || undefined,
+                this.config.certChained || undefined,
+            );
+            const files = await writeTlsFiles(dir, certs);
+            return { port: Number(this.config.go2rtc_https_port), ...files };
+        } catch (error) {
+            return off('the certificates chosen in the instance settings cannot be used', error);
+        }
+    }
+
+    /**
      * Sets the livestream states of a device to the URLs of its go2rtc stream, or clears them.
      *
      * @param device The device
@@ -1991,7 +2059,7 @@ export class euSec extends Adapter {
     private async setLivestreamStates(device: Device, available: boolean): Promise<void> {
         const streamName = go2rtcStreamName(device.getSerial(), parseSerialList(this.config.compatStreamDevices));
         await this.setStateAsync(device.getStateID(DeviceStateID.LIVESTREAM), {
-            val: available ? buildPlayerUrl(this.config.hostname, this.config.go2rtc_api_port, streamName) : '',
+            val: available ? this.playerUrl(streamName) : '',
             ack: true,
         });
         await this.setStateAsync(device.getStateID(DeviceStateID.LIVESTREAM_RTSP), {

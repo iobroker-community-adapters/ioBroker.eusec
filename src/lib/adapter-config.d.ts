@@ -29,6 +29,11 @@ declare global {
             go2rtc_webrtc_port: number;
             go2rtc_rtsp_username: string;
             go2rtc_rtsp_password: string;
+            go2rtc_https: boolean;
+            go2rtc_https_port: number;
+            certPublic: string;
+            certPrivate: string;
+            certChained: string;
             hostname: string;
         }
     }

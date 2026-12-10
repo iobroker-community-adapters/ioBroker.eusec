@@ -5,6 +5,7 @@ import {
     buildRtspUrl,
     compatStreamSource,
     go2rtcStreamName,
+    httpsPortProblem,
     pickHostAddress,
     streamToGo2rtcFailed,
 } from './go2rtc';
@@ -37,12 +38,46 @@ describe('go2rtc => buildPlayerUrl', () => {
         );
     });
 
-    it('should always build a plain http URL, because go2rtc is never configured for TLS', () => {
+    it('should build a plain http URL unless the player is served over https', () => {
         expect(buildPlayerUrl('iobroker', 1984, 'T8410P00')).to.match(/^http:\/\//);
+        expect(buildPlayerUrl('iobroker', 1984, 'T8410P00', false)).to.match(/^http:\/\//);
+    });
+
+    it('should build an https URL on the given port when the player is served over https', () => {
+        expect(buildPlayerUrl('iobroker', 1985, 'T8410P00', true)).to.equal(
+            'https://iobroker:1985/stream.html?src=T8410P00&background=false',
+        );
     });
 
     it('should encode a serial that is not URL safe', () => {
         expect(buildPlayerUrl('iobroker', 1984, 'a b&c')).to.contain('?src=a%20b%26c');
+    });
+});
+
+describe('go2rtc => httpsPortProblem', () => {
+    const used = [1984, 8554, 8443, 8555];
+
+    it('should accept a free port', () => {
+        expect(httpsPortProblem(1985, used)).to.equal(undefined);
+        expect(httpsPortProblem(1, used)).to.equal(undefined);
+        expect(httpsPortProblem(65535, used)).to.equal(undefined);
+    });
+
+    it('should accept a port stored as a numeric string', () => {
+        expect(httpsPortProblem('1985', used)).to.equal(undefined);
+    });
+
+    for (const port of [0, -1, 65536, 1985.5, Number.NaN, '', 'abc', null, undefined]) {
+        it(`should reject the invalid port ${JSON.stringify(port)}`, () => {
+            expect(httpsPortProblem(port, used)).to.be.a('string').and.contain('1 and 65535');
+        });
+    }
+
+    it('should reject a port go2rtc already listens on, also when stored as a string', () => {
+        expect(httpsPortProblem(1984, used)).to.be.a('string').and.contain('1984');
+        expect(httpsPortProblem(8555, ['1984', '8554', '8443', '8555']))
+            .to.be.a('string')
+            .and.contain('8555');
     });
 });
 

@@ -35,7 +35,6 @@ See below for more configuration parameters.
   | Configuration parameter | Description |
   | - | - |
   | Hostname streaming url | Host name or address used in the livestream URLs. If empty, the URLs use the IPv4 address of the ioBroker host the instance runs on in the LAN, or its name if it has no such address. |
-  | HTTPS streaming url | If this option is set, the livesteam URL will be generated in HTTPS. |
   | Max camera livestream duration | Maximum duration of a livestream in seconds, counted from its first picture. 0 seconds equal unlimited |
   | Wait for camera data (sec) | How long a livestream waits for data from the camera before it is given up (5 to 60 seconds, default 15). Battery cameras that first have to wake up often need more than 5 seconds. |
   | Livestream quality | Sets the streaming quality of every camera to low, medium or high before its livestream starts. At "Auto" the camera changes the resolution while the livestream runs, which browsers cannot follow (green or frozen picture). The setting changes the camera itself, like the eufy app does. On devices that name their qualities by resolution, low, medium and high are the lowest, second and third resolution, e.g. 720P, 1080P and 3K on the SoloCam S340; a fourth one such as "Ultra 4K" is never chosen. Default: as set on the camera. |
@@ -51,6 +50,9 @@ See below for more configuration parameters.
   | RTSP port | go2rtc RTSP port setting |
   | RTSP username | go2rtc RTSP username setting |
   | RTSP password | go2rtc RTSP password setting |
+  | Serve the player over https | For a visualisation opened over https: browsers block a player on plain http inside such a page. go2rtc then also serves the player over https on a port of its own, and the states `livestream` and the tab "Streams" use that URL. Plain http on the API port stays available. The certificates come from the ioBroker system settings (Certificates); Let's Encrypt collections are not offered. The host name in the URLs must match the certificate. A self-signed certificate has to be accepted once on every device by opening a player URL in its browser, otherwise the embedded player stays empty without a message. When the certificates cannot be used, the player stays on plain http and the log says why. js-controller 7.2.3 or newer restarts the instance when a chosen certificate changes. |
+  | HTTPS port | Port of the https player, default 1985. Must differ from the other go2rtc ports. |
+  | Public certificate, private key, chained certificate | The certificates for the https player. The chained certificate is optional. |
   | Devices with a compatibility stream | Serial numbers of cameras whose livestream is re-encoded to 720p H.264 before it reaches the player, for old WebViews, kiosk tablets and hardware decoders that cannot handle the resolution the camera sends. The states `livestream` and `livestream_rtsp` of such a camera point at the transcoded stream `<serial>_compat`, the untouched stream stays available under `<serial>`. Transcoding costs CPU on the ioBroker host while the stream is watched. go2rtc gives up a compatibility stream that delivers nothing for 30 seconds, so a camera that needs more than about 20 seconds to start its livestream fails the first attempt; opening the stream again within ten seconds then works, because the livestream is still running. Without access to GitHub the adapter falls back to go2rtc 1.9.4, which gives up on a camera after 5 seconds already. |
 
 ## Event clips
