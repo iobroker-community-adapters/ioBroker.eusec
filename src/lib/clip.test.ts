@@ -20,6 +20,7 @@ import {
     fetchStreamCounts,
     isClipTrigger,
     normalizeClipConfig,
+    pruneClips,
     selectClipsToDelete,
     type ClipHooks,
     type ClipOptions,
@@ -234,14 +235,14 @@ describe('clip => fetchStreamCounts', () => {
     });
 });
 
-const flushAll = async (): Promise<void> => {
+export const flushAll = async (): Promise<void> => {
     for (let i = 0; i < 20; i++) {
         await new Promise(resolve => setImmediate(resolve));
     }
 };
 
 /** A spawned ffmpeg that only moves when the test says so. Its last argument is the output file. */
-class FakeProcess extends EventEmitter implements ClipProcess {
+export class FakeProcess extends EventEmitter implements ClipProcess {
     public readonly stderr = new PassThrough();
     public readonly signals: NodeJS.Signals[] = [];
     public constructor(public readonly args: string[]) {
@@ -250,7 +251,7 @@ class FakeProcess extends EventEmitter implements ClipProcess {
     public get output(): string {
         return this.args[this.args.length - 1];
     }
-    public async succeed(content = 'mp4 data'): Promise<void> {
+    public async succeed(content: string | Buffer = 'mp4 data'): Promise<void> {
         await fs.writeFile(this.output, content);
         this.emit('close', 0, null);
     }
@@ -268,7 +269,7 @@ class FakeProcess extends EventEmitter implements ClipProcess {
 }
 
 /** Timers that only fire when advance() passes their due time. */
-class FakeClock {
+export class FakeClock {
     private time = 0;
     public get now(): number {
         return this.time;
@@ -304,7 +305,7 @@ class FakeClock {
 }
 
 /** Waits for real work (file system calls run on the thread pool), so it counts time, not ticks. */
-const until = async (condition: () => boolean): Promise<void> => {
+export const until = async (condition: () => boolean): Promise<void> => {
     const deadline = Date.now() + 1500;
     while (!condition() && Date.now() < deadline) {
         await new Promise(resolve => setImmediate(resolve));
@@ -1033,5 +1034,43 @@ describe('clip => ClipRecorder in push mode', () => {
         await result;
         expect(h.calls).to.deep.equal([]);
         expect(counted).to.equal(0);
+    });
+});
+
+describe('clip => pruneClips', () => {
+    let dir: string;
+    beforeEach(async () => {
+        dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eusec-prune-'));
+    });
+    afterEach(async () => {
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    it('should keep the newest clips and delete partial files, nothing else', async () => {
+        const names = [
+            'S_20261209-070001.mp4',
+            'S_20261209-070002.mp4',
+            'S_20261209-070003.mp4',
+            'S_20261209-070004.mp4.part',
+            'OTHER_20261209-070000.mp4',
+            'notes.txt',
+        ];
+        for (const name of names) {
+            await fs.writeFile(path.join(dir, name), 'x');
+        }
+        await pruneClips(dir, 'S', 2, () => undefined);
+        expect((await fs.readdir(dir)).sort()).to.deep.equal([
+            'OTHER_20261209-070000.mp4',
+            'S_20261209-070002.mp4',
+            'S_20261209-070003.mp4',
+            'notes.txt',
+        ]);
+    });
+
+    it('should log at debug level and not throw when the folder is missing', async () => {
+        const debug: string[] = [];
+        await pruneClips(path.join(dir, 'missing'), 'S', 2, message => debug.push(message));
+        expect(debug).to.have.length(1);
+        expect(debug[0]).to.include('Cannot clean up the clips of device S');
     });
 });

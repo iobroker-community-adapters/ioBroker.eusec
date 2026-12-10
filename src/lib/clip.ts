@@ -130,6 +130,32 @@ export const selectClipsToDelete = (names: string[], serial: string, keep: numbe
     return [...own.filter(name => name.endsWith('.part')), ...clips.slice(keep)];
 };
 
+/**
+ * Deletes clips beyond the newest `keep` and leftover partial files from a device's clip folder.
+ * Failures are logged at debug level only: a clip that stays is no fault worth a warning.
+ *
+ * @param folder Clip folder of the device
+ * @param serial Serial number of the device
+ * @param keep Number of clips to keep
+ * @param debug Debug logger
+ */
+export const pruneClips = async (
+    folder: string,
+    serial: string,
+    keep: number,
+    debug: (message: string) => void,
+): Promise<void> => {
+    try {
+        for (const name of selectClipsToDelete(await fs.readdir(folder), serial, keep)) {
+            await fs.unlink(path.join(folder, name)).catch((error: Error) => {
+                debug(`Cannot delete old clip ${name}: ${error.message}`);
+            });
+        }
+    } catch (error) {
+        debug(`Cannot clean up the clips of device ${serial}: ${(error as Error).message}`);
+    }
+};
+
 export interface StreamCounts {
     producers: number;
     consumers: number;
@@ -349,7 +375,7 @@ export class ClipRecorder {
             part = undefined;
             await hooks.publish(serial, file);
             hooks.log.info(`Clip of device ${serial} saved to ${file} (${reason})`);
-            await this.cleanUp(serial, folder);
+            await pruneClips(folder, serial, this.options.keep, message => this.hooks.log.debug(message));
             return file;
         } catch (error) {
             const message = `Clip of device ${serial} failed: ${(error as Error).message}`;
@@ -495,17 +521,5 @@ export class ClipRecorder {
                 }
             });
         });
-    }
-
-    private async cleanUp(serial: string, folder: string): Promise<void> {
-        try {
-            for (const name of selectClipsToDelete(await fs.readdir(folder), serial, this.options.keep)) {
-                await fs.unlink(path.join(folder, name)).catch((error: Error) => {
-                    this.hooks.log.debug(`Cannot delete old clip ${name}: ${error.message}`);
-                });
-            }
-        } catch (error) {
-            this.hooks.log.debug(`Cannot clean up the clips of device ${serial}: ${(error as Error).message}`);
-        }
     }
 }
