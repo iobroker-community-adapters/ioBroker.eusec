@@ -65,6 +65,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 -->
 ### **WORK IN PROGRESS**
 - (typhosj) Event clips: after a detection, the adapter can record a few seconds of the livestream as an MP4 file and write its path into the new state clip_path, for example to send the clip with the telegram adapter. The new state record_clip starts a clip on request. Configured in the new tab "Event clips" (requested in the forum)
+- (typhosj) Event clips: cameras on a HomeBase 3 get the HomeBase's own recording of the event instead of a clip from the livestream, complete from the start (requested in the forum)
 - (typhosj) The settings that hold serial numbers (battery devices that stay connected, excluded devices, devices with a compatibility stream, devices that record clips) now offer the devices of the account to pick from, with name and model, instead of serial numbers typed by hand. The list needs the instance to be running
 - (typhosj) The livestream player can also be served over https, with a certificate from the ioBroker system settings, so it can be embedded in a visualisation opened over https. Switched on in the go2rtc settings; plain http stays available
 - (typhosj) A livestream no longer starts with a few seconds of sound and no picture. While the adapter holds the video back until a clean picture arrives, the sound of that time is now dropped as well, so players and event clips start with picture and sound together

@@ -1396,6 +1396,16 @@
                     "lg": 12,
                     "xl": 12
                 },
+                "_clipsHomeBase3Info": {
+                    "type": "staticText",
+                    "text": "clipsHomeBase3Info",
+                    "newLine": true,
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12
+                },
                 "clipDevices": {
                     "newLine": true,
                     "type": "selectSendTo",
