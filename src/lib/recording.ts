@@ -1,11 +1,10 @@
-import { spawn as nodeSpawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 
 import { DeviceType, VideoCodec } from 'eufy-security-client';
 
-import { clipFileName, KILL_GRACE_MS, pruneClips, type ClipProcess } from './clip';
+import { clipFileName, defaultSpawn, pruneClips, runFfmpeg, type ClipProcess } from './clip';
 
 /**
  * HomeBase 3 recordings: after a detection push, the station's own recording of the event is
@@ -310,6 +309,9 @@ export class RecordingDownloader {
             const device = await hooks.getDevice(serial);
             const station = await hooks.getStation(device.getStationSerial());
             await this.connect(station);
+            if (this.closed) {
+                throw new Error('the adapter is stopping');
+            }
             const transfer = await this.transfer(station, device, filePath);
             if (transfer.code !== 0) {
                 if (transfer.code === MISSING_CODE) {
@@ -484,42 +486,15 @@ export class RecordingDownloader {
     }
 
     private mux(args: string[]): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const child = (
-                this.hooks.spawn ??
-                ((command, list) => nodeSpawn(command, list, { stdio: ['ignore', 'ignore', 'pipe'] }))
-            )(this.options.ffmpeg, args);
-            this.processes.add(child);
-            let lastLine = '';
-            child.stderr?.on('data', (chunk: Buffer) => {
-                const line = chunk.toString().trim().split('\n').pop();
-                lastLine = line || lastLine;
-            });
-            const limit = this.later(MUX_LIMIT_MS, () => {
-                child.kill('SIGTERM');
-                this.later(KILL_GRACE_MS, () => {
-                    if (this.processes.has(child)) {
-                        child.kill('SIGKILL');
-                    }
-                });
-            });
-            const finish = (error?: Error): void => {
-                this.clear(limit);
-                this.processes.delete(child);
-                if (error) {
-                    reject(error);
-                } else {
-                    resolve();
-                }
-            };
-            child.on('error', error => finish(error));
-            child.on('close', (code, signal) =>
-                finish(
-                    code === 0
-                        ? undefined
-                        : new Error(`ffmpeg ended with ${code ?? signal}${lastLine ? `: ${lastLine}` : ''}`),
-                ),
-            );
+        return runFfmpeg({
+            spawn: this.hooks.spawn ?? defaultSpawn,
+            ffmpeg: this.options.ffmpeg,
+            args,
+            limitMs: MUX_LIMIT_MS,
+            setTimer: (callback, ms) => this.later(ms, callback),
+            clearTimer: timer => this.clear(timer),
+            isClosed: () => this.closed,
+            processes: this.processes,
         });
     }
 }

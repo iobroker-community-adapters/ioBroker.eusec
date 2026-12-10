@@ -220,6 +220,95 @@ export interface ClipProcess {
     kill(signal?: NodeJS.Signals): boolean;
 }
 
+/**
+ * Runs ffmpeg, kills it after the limit and settles in every case, also when it does not end.
+ * Shared by event clips and recording downloads.
+ *
+ * @param input Everything the run needs
+ * @param input.spawn Starts the process
+ * @param input.ffmpeg The ffmpeg command
+ * @param input.args Arguments for ffmpeg
+ * @param input.limitMs Time after which ffmpeg is killed, in ms
+ * @param input.setTimer Timer of the caller
+ * @param input.clearTimer Clears a timer of the caller
+ * @param input.isClosed Whether the caller is stopping
+ * @param input.processes Running processes of the caller, for its close()
+ * @returns Resolves when ffmpeg ended with 0, rejects otherwise
+ */
+export const runFfmpeg = (input: {
+    spawn: (command: string, args: string[]) => ClipProcess;
+    ffmpeg: string;
+    args: string[];
+    limitMs: number;
+    setTimer: (callback: () => void, ms: number) => unknown;
+    clearTimer: (timer: unknown) => void;
+    isClosed: () => boolean;
+    processes: Set<ClipProcess>;
+}): Promise<void> =>
+    new Promise((resolve, reject) => {
+        const { limitMs: limit, processes } = input;
+        const child = input.spawn(input.ffmpeg, input.args);
+        processes.add(child);
+        let lastLine = '';
+        let pending = '';
+        let timedOut = false;
+        let settled = false;
+        child.stderr?.on('data', (chunk: Buffer) => {
+            // A line can arrive in several chunks; keep the unfinished part so the warning gets the whole line.
+            const lines = (pending + chunk.toString()).split(/\r?\n/);
+            pending = lines.pop() ?? '';
+            for (const line of lines) {
+                if (line.trim() !== '') {
+                    lastLine = line;
+                }
+            }
+        });
+        // The hard limit, and after it the kill timer.
+        const timers: unknown[] = [];
+        const done = (error?: Error): void => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            for (const timer of timers) {
+                input.clearTimer(timer);
+            }
+            processes.delete(child);
+            if (error) {
+                reject(error);
+            } else {
+                resolve();
+            }
+        };
+        timers.push(
+            input.setTimer(() => {
+                timedOut = true;
+                child.kill('SIGTERM');
+                // Without 'close' the caller would wait forever.
+                timers.push(
+                    input.setTimer(() => {
+                        child.kill('SIGKILL');
+                        done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
+                    }, KILL_GRACE_MS),
+                );
+            }, limit),
+        );
+        child.on('error', error => done(error));
+        // 'close', not 'exit': only 'close' guarantees that stderr is drained, so lastLine is complete.
+        child.on('close', (code, signal) => {
+            const last = pending.trim() === '' ? lastLine : pending.trim();
+            if (code === 0 && !timedOut && !input.isClosed()) {
+                done();
+            } else if (timedOut) {
+                done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
+            } else if (input.isClosed()) {
+                done(new Error('the adapter is stopping'));
+            } else {
+                done(new Error(`ffmpeg ended with ${code ?? signal}${last ? `: ${last}` : ''}`));
+            }
+        });
+    });
+
 export interface ClipOptions {
     /** Folder that holds one sub folder of clips per device. */
     dir: string;
@@ -261,7 +350,7 @@ export interface ClipHooks {
     };
 }
 
-const defaultSpawn = (command: string, args: string[]): ClipProcess =>
+export const defaultSpawn = (command: string, args: string[]): ClipProcess =>
     nodeSpawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
 
 /**
@@ -359,15 +448,23 @@ export class ClipRecorder {
             if (this.closed) {
                 throw new Error('the adapter is stopping');
             }
-            await this.runFfmpeg(
-                buildClipArgs({
+            await runFfmpeg({
+                spawn: hooks.spawn ?? defaultSpawn,
+                ffmpeg: options.ffmpeg,
+                args: buildClipArgs({
                     apiPort: options.apiPort,
                     stream: hooks.streamName(serial),
                     duration,
                     output: part,
                 }),
-                duration,
-            );
+                // On demand ffmpeg's own request starts the livestream, so the camera's wake-up and the
+                // P2P start run inside this time; push mode waited for the producer before.
+                limitMs: duration * 1000 + HARD_LIMIT_EXTRA_MS + (options.onDemand ? PRODUCER_WAIT_MS : 0),
+                setTimer: (callback, ms) => this.setTimer(callback, ms),
+                clearTimer: timer => this.clearTimer(timer),
+                isClosed: () => this.closed,
+                processes: this.processes,
+            });
             if ((await fs.stat(part)).size === 0) {
                 throw new Error('ffmpeg wrote an empty file');
             }
@@ -452,74 +549,6 @@ export class ClipRecorder {
         }
         await this.hooks.stopLivestream(serial).catch((error: Error) => {
             this.hooks.log.warn(`Cannot stop the livestream of device ${serial} after the clip: ${error.message}`);
-        });
-    }
-
-    private runFfmpeg(args: string[], duration: number): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const child = (this.hooks.spawn ?? defaultSpawn)(this.options.ffmpeg, args);
-            this.processes.add(child);
-            // On demand ffmpeg's own request starts the livestream, so the camera's wake-up and the
-            // P2P start run inside this time; push mode waited for the producer before.
-            const limit = duration * 1000 + HARD_LIMIT_EXTRA_MS + (this.options.onDemand ? PRODUCER_WAIT_MS : 0);
-            let lastLine = '';
-            let pending = '';
-            let timedOut = false;
-            let settled = false;
-            child.stderr?.on('data', (chunk: Buffer) => {
-                // A line can arrive in several chunks; keep the unfinished part so the warning gets the whole line.
-                const lines = (pending + chunk.toString()).split(/\r?\n/);
-                pending = lines.pop() ?? '';
-                for (const line of lines) {
-                    if (line.trim() !== '') {
-                        lastLine = line;
-                    }
-                }
-            });
-            // The hard limit, and after it the kill timer.
-            const timers: unknown[] = [];
-            const done = (error?: Error): void => {
-                if (settled) {
-                    return;
-                }
-                settled = true;
-                for (const timer of timers) {
-                    this.clearTimer(timer);
-                }
-                this.processes.delete(child);
-                if (error) {
-                    reject(error);
-                } else {
-                    resolve();
-                }
-            };
-            timers.push(
-                this.setTimer(() => {
-                    timedOut = true;
-                    child.kill('SIGTERM');
-                    // Without 'close' the clip would hold the device forever: no further clip of it.
-                    timers.push(
-                        this.setTimer(() => {
-                            child.kill('SIGKILL');
-                            done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
-                        }, KILL_GRACE_MS),
-                    );
-                }, limit),
-            );
-            child.on('error', error => done(error));
-            // 'close', not 'exit': only 'close' guarantees that stderr is drained, so lastLine is complete.
-            child.on('close', (code, signal) => {
-                const last = pending.trim() === '' ? lastLine : pending.trim();
-                if (code === 0 && !timedOut && !this.closed) {
-                    done();
-                } else if (timedOut) {
-                    done(new Error(`ffmpeg did not finish within ${limit / 1000} seconds`));
-                } else if (this.closed) {
-                    done(new Error('the adapter is stopping'));
-                } else {
-                    done(new Error(`ffmpeg ended with ${code ?? signal}${last ? `: ${last}` : ''}`));
-                }
-            });
         });
     }
 }

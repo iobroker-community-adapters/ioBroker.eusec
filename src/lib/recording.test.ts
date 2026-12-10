@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { expect } from 'chai';
 import { DeviceType } from 'eufy-security-client';
 
-import { FakeClock, FakeProcess, until } from './clip.test';
+import { FakeClock, FakeProcess, flushAll, until } from './clip.test';
 import { selectClipsToDelete } from './clip';
 import {
     CONNECT_MS,
@@ -470,5 +470,46 @@ describe('recording => RecordingDownloader', () => {
         await until(() => h.logs.debug.some(l => l.includes('failed')));
         expect(h.logs.warn).to.deep.equal([]);
         expect(existsSync(path.join(h.dir, 'CAM', 'CAM_20261210-082348.mp4'))).to.equal(false);
+    });
+
+    it('should start no download when the adapter stops while the station is looked up', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(34_999);
+        let release: (() => void) | undefined;
+        h.station.connect = (): Promise<void> => new Promise(resolve => (release = resolve));
+        h.station.connected = false;
+        await h.clock.advance(1);
+        await until(() => release !== undefined);
+        h.downloader.close();
+        h.station.connected = true;
+        release?.();
+        await flushAll();
+        expect(h.station.downloads).to.deep.equal([]);
+        expect(h.events.eventNames()).to.deep.equal([]);
+        expect(h.logs.warn).to.deep.equal([]);
+    });
+
+    it('should kill a hanging ffmpeg, warn once and leave no files', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        answer(h, 0);
+        send(h, 'CAM');
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        // This ffmpeg ignores SIGTERM and never closes.
+        h.spawned[0].kill = (signal = 'SIGTERM'): boolean => {
+            h.spawned[0].signals.push(signal);
+            return true;
+        };
+        await h.clock.advance(60_000);
+        expect(h.spawned[0].signals).to.deep.equal(['SIGTERM']);
+        await h.clock.advance(5_000);
+        await until(() => h.logs.warn.length === 1);
+        expect(h.spawned[0].signals).to.deep.equal(['SIGTERM', 'SIGKILL']);
+        expect(h.logs.warn[0]).to.include('did not finish within 60 seconds');
+        expect(h.published).to.deep.equal([]);
+        expect(await fs.readdir(path.join(h.dir, 'CAM'))).to.deep.equal([]);
     });
 });
