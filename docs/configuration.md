@@ -59,7 +59,8 @@ See below for more configuration parameters.
 
 After a detection, the adapter records a few seconds of the camera's livestream as an MP4 file and
 writes its path into the state `clip_path` of the device. A script can then send the clip, for
-example with the telegram adapter. Clips need go2rtc.
+example with the telegram adapter. Clips from the livestream need go2rtc; the HomeBase 3 recordings
+described below need only ffmpeg, which comes with the adapter.
 
 - **Devices that record a clip on every detection:** the cameras that record
   automatically on every detection (motion, person, pet, sound, ringing and more). Which detections a
@@ -80,7 +81,9 @@ Cameras on a HomeBase 3 (T8030) get the HomeBase's own recording instead of a li
 complete from the start of the event and arrives about 30 seconds to 3 minutes after it: the adapter waits
 for the camera's clip length plus 15 seconds (90 seconds if the camera does not report one), then
 downloads the recording and writes its path into `clip_path`, like a clip. "Clip length" does not
-apply to these cameras, "Clips kept per device" does. Writing `record_clip` still records a clip
+apply to these cameras, "Clips kept per device" does. A camera on a HomeBase 3 that has no livestream
+in the adapter, such as a model the adapter does not know, is offered in the list as well and gets
+`clip_path`, but no `record_clip`. Writing `record_clip` still records a clip
 from the livestream, because the HomeBase has no recording for a manual request. If the HomeBase has
 no recording of the event, for example because it does not record in its current mode, the log
 says so at info level and `clip_path` stays as it is.

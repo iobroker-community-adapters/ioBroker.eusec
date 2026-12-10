@@ -7,12 +7,12 @@ import { parseSerialList } from './eufyApiCompat';
 /** The `sendTo` command admin's `selectSendTo` fields use. */
 export const DEVICE_CHOICES_COMMAND = 'getDeviceChoices';
 
-/** Which devices a list may hold. */
-export type DeviceChoiceKind = 'livestream' | 'station' | 'any';
+/** Which devices a list may hold; `clip` adds cameras on a HomeBase 3 without a livestream. */
+export type DeviceChoiceKind = 'livestream' | 'clip' | 'station' | 'any';
 
 /** The settings admin may ask about, and which devices each of them offers. */
 const FIELDS = {
-    clipDevices: 'livestream',
+    clipDevices: 'clip',
     compatStreamDevices: 'livestream',
     keepConnectedStations: 'station',
     excludedDevices: 'any',

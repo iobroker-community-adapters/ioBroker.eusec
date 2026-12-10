@@ -32,6 +32,7 @@ import {
     ensureError,
     LogLevel,
     TFCardStatus,
+    UnknownDevice,
     type PushMessage,
 } from 'eufy-security-client';
 import { getAlpha2Code as getCountryCode } from 'i18n-iso-countries';
@@ -117,6 +118,9 @@ const LIVESTREAM_DATA_WAIT_DEFAULT = 15;
 const LIVESTREAM_START_ALLOWANCE = 120;
 /** sendTo command of the "Streams" tab in the instance settings. */
 const STREAM_OVERVIEW_COMMAND = 'streamOverview';
+
+/** Clients the log names for refusing the https certificate, at most; the rest stay at debug level. */
+const TLS_REFUSED_CLIENTS_MAX = 100;
 
 export class euSec extends Adapter {
     private eufy!: EufySecurity;
@@ -662,7 +666,7 @@ export class euSec extends Adapter {
             }
             if (!this.clips && this.clipConfig.devices.length > 0) {
                 this.logger.warn(
-                    'Event clips need go2rtc, which is not available on this host - no clips are recorded',
+                    'Clips from the livestream need go2rtc, which is not available on this host - only cameras on a HomeBase 3 get clips (the HomeBase recording)',
                 );
             }
         }
@@ -702,15 +706,23 @@ export class euSec extends Adapter {
             this.log.info(`go2rtc: ${data}`);
         });
         go2rtc.stderr.setEncoding('utf8');
+        // A line can arrive in two chunks; the unfinished part waits for the rest.
+        let pendingLine = '';
         go2rtc.stderr.on('data', (data: string) => {
-            for (const line of data.split('\n').filter(line => line.trim() !== '')) {
+            const lines = (pendingLine + data).split('\n');
+            pendingLine = lines.pop() ?? '';
+            for (const line of lines.filter(line => line.trim() !== '')) {
                 const handshake = tlsHandshakeClient(line);
                 if (handshake === undefined) {
                     this.log[this.terminating ? 'info' : 'error'](`go2rtc error: ${line}`);
                     continue;
                 }
                 this.log.debug(`go2rtc: ${line}`);
-                if (handshake.certificateRefused && !this.tlsRefusedClients.has(handshake.client)) {
+                if (
+                    handshake.certificateRefused &&
+                    !this.tlsRefusedClients.has(handshake.client) &&
+                    this.tlsRefusedClients.size < TLS_REFUSED_CLIENTS_MAX
+                ) {
                     this.tlsRefusedClients.add(handshake.client);
                     this.log.warn(
                         `The device at ${handshake.client} does not accept the certificate of the https player. Open a player URL once in the browser of that device and accept the certificate, or choose a certificate it trusts`,
@@ -1025,7 +1037,7 @@ export class euSec extends Adapter {
     /**
      * Collects the devices and stations admin offers for a list of serial numbers.
      *
-     * @param kind Devices with a livestream, stations, or both devices and stations
+     * @param kind Devices with a livestream, devices that can get clips, stations, or both devices and stations
      * @returns The choices, empty while the adapter is not connected to eufy
      */
     private async collectDeviceChoices(kind: DeviceChoiceKind): Promise<DeviceChoice[]> {
@@ -1036,12 +1048,16 @@ export class euSec extends Adapter {
         try {
             if (kind !== 'station') {
                 for (const device of await this.eufy.getDevices()) {
-                    if (kind === 'any' || device.hasCommand(CommandName.DeviceStartLivestream)) {
+                    if (
+                        kind === 'any' ||
+                        device.hasCommand(CommandName.DeviceStartLivestream) ||
+                        (kind === 'clip' && (await this.canGetClip(device)))
+                    ) {
                         choices.push({ serial: device.getSerial(), name: device.getName(), model: device.getModel() });
                     }
                 }
             }
-            if (kind !== 'livestream') {
+            if (kind === 'station' || kind === 'any') {
                 for (const station of await this.eufy.getStations()) {
                     choices.push({ serial: station.getSerial(), name: station.getName(), model: station.getModel() });
                 }
@@ -1362,6 +1378,15 @@ export class euSec extends Adapter {
                 native: {},
             });
 
+            // Both states only ever carry a URL while a livestream runs. Without a value they do
+            // not exist in the states database at all, and every getState() on them logs
+            // "not found (3)" with a stack trace. Nothing is streaming while the adapter starts,
+            // so the empty value is also the correct one for a URL left over from the last run.
+            // On demand the URLs are always valid: opening them is what starts the livestream.
+            await this.setLivestreamStates(device, this.config.livestreamOnDemand);
+        }
+
+        if (await this.canGetClip(device)) {
             await this.setObjectNotExistsAsync(device.getStateID(DeviceStateID.CLIP_PATH), {
                 type: 'state',
                 common: {
@@ -1378,13 +1403,6 @@ export class euSec extends Adapter {
             if (!(await this.getStateAsync(device.getStateID(DeviceStateID.CLIP_PATH)))) {
                 await this.setStateAsync(device.getStateID(DeviceStateID.CLIP_PATH), { val: '', ack: true });
             }
-
-            // Both states only ever carry a URL while a livestream runs. Without a value they do
-            // not exist in the states database at all, and every getState() on them logs
-            // "not found (3)" with a stack trace. Nothing is streaming while the adapter starts,
-            // so the empty value is also the correct one for a URL left over from the last run.
-            // On demand the URLs are always valid: opening them is what starts the livestream.
-            await this.setLivestreamStates(device, this.config.livestreamOnDemand);
         }
 
         if (device.hasProperty(PropertyName.DeviceRTSPStream)) {
@@ -1726,13 +1744,18 @@ export class euSec extends Adapter {
     private async routeDetectionClip(device: Device, name: string): Promise<void> {
         try {
             const source = detectionClipSource(
-                await this.stationTypeOf(device.getSerial()),
+                await this.stationType(device.getStationSerial()),
                 device.hasCommand(CommandName.DeviceStartLivestream),
             );
-            // A camera on a HomeBase 3 gets the HomeBase's recording from its push instead.
             if (source === 'livestream' && this.clips) {
                 // Runs for the length of the clip, so it is not awaited here.
                 void this.clips.record(device.getSerial(), name);
+            } else if (source === 'recording') {
+                // Without a push that names the recording (push off in the eufy app, push not
+                // connected) this line is all the log shows.
+                this.logger.debug(
+                    `${name} of device ${device.getSerial()}: its clip is the HomeBase 3 recording named by the next push`,
+                );
             }
         } catch (error) {
             this.logger.debug(`Routing the clip of device ${device.getSerial()} failed`, error);
@@ -1898,11 +1921,28 @@ export class euSec extends Adapter {
         await this.setStateAsync(device.getStateID(DeviceStateID.CLIP_PATH), { val: file, ack: true });
     }
 
-    /** Device type of a device's station, -1 if it cannot be determined. */
-    private async stationTypeOf(serial: string): Promise<number> {
+    /**
+     * Whether a device can get clips: from its livestream, or as a camera on a HomeBase 3 the
+     * HomeBase's recording, also without a livestream. A device type the library does not know counts
+     * as a camera there, like the T8B00 of forum topic 85382 #109; pushes name recordings of cameras only.
+     *
+     * @param device The device
+     * @returns True when clip_path and the clip settings apply to it
+     */
+    private async canGetClip(device: Device): Promise<boolean> {
+        if (device.hasCommand(CommandName.DeviceStartLivestream)) {
+            return true;
+        }
+        return (
+            (device.isCamera() || device instanceof UnknownDevice) &&
+            detectionClipSource(await this.stationType(device.getStationSerial()), false) === 'recording'
+        );
+    }
+
+    /** Device type of a station, -1 if it cannot be determined. */
+    private async stationType(stationSerial: string): Promise<number> {
         try {
-            const device = await this.eufy.getDevice(serial);
-            return (await this.eufy.getStation(device.getStationSerial())).getDeviceType();
+            return (await this.eufy.getStation(stationSerial)).getDeviceType();
         } catch {
             return -1;
         }
@@ -1914,7 +1954,8 @@ export class euSec extends Adapter {
         if (!this.recordings || !serial || serial === push.station_sn || !this.clipConfig.devices.includes(serial)) {
             return;
         }
-        if (detectionClipSource(await this.stationTypeOf(serial), false) !== 'recording') {
+        const device = await this.eufy.getDevice(serial).catch(() => undefined);
+        if (!device || detectionClipSource(await this.stationType(device.getStationSerial()), false) !== 'recording') {
             return;
         }
         const filePath = recordingPathOf(push);

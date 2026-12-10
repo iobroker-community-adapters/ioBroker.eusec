@@ -46,7 +46,7 @@ describe('deviceChoices => parseDeviceChoiceRequest', () => {
     it('should accept the four lists admin asks for', () => {
         expect(parseDeviceChoiceRequest({ field: 'clipDevices' })).to.deep.equal({
             field: 'clipDevices',
-            kind: 'livestream',
+            kind: 'clip',
         });
         expect(parseDeviceChoiceRequest({ field: 'compatStreamDevices' })?.kind).to.equal('livestream');
         expect(parseDeviceChoiceRequest({ field: 'keepConnectedStations' })?.kind).to.equal('station');
