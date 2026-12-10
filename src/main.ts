@@ -1692,7 +1692,10 @@ export class euSec extends Adapter {
             (result.return_code !== 0 &&
                 result.command_type !== CommandType.P2P_QUERY_STATUS_IN_LOCK &&
                 result.command_type !== CommandType.CMD_STORAGE_INFO_HB3 &&
-                result.command_type !== CommandType.CMD_SDINFO_EX) ||
+                result.command_type !== CommandType.CMD_SDINFO_EX &&
+                // The recording downloader logs these itself, at the level it chose.
+                result.command_type !== CommandType.CMD_DOWNLOAD_VIDEO &&
+                result.command_type !== CommandType.CMD_DOWNLOAD_CANCEL) ||
             (result.return_code !== 0 &&
                 result.return_code !== ErrorCode.ERROR_DEV_BUSY &&
                 result.command_type === CommandType.CMD_STORAGE_INFO_HB3)
@@ -1720,8 +1723,8 @@ export class euSec extends Adapter {
         }
     }
 
-    private async onDevicePropertyChanged(device: Device, name: string, value: PropertyValue): Promise<void> {
-        if (isClipTrigger(name, value) && this.clipConfig.devices.includes(device.getSerial())) {
+    private async routeDetectionClip(device: Device, name: string): Promise<void> {
+        try {
             const source = detectionClipSource(
                 await this.stationTypeOf(device.getSerial()),
                 device.hasCommand(CommandName.DeviceStartLivestream),
@@ -1731,6 +1734,15 @@ export class euSec extends Adapter {
                 // Runs for the length of the clip, so it is not awaited here.
                 void this.clips.record(device.getSerial(), name);
             }
+        } catch (error) {
+            this.logger.debug(`Routing the clip of device ${device.getSerial()} failed`, error);
+        }
+    }
+
+    private async onDevicePropertyChanged(device: Device, name: string, value: PropertyValue): Promise<void> {
+        if (isClipTrigger(name, value) && this.clipConfig.devices.includes(device.getSerial())) {
+            // Not awaited: the state below must be written in the order the changes arrive.
+            void this.routeDetectionClip(device, name);
         }
         if (await setPropertyState(this, device.getStateID(convertCamelCaseToSnakeCase(name)), name, value)) {
             if (name === PropertyName.DeviceRTSPStream && value === false) {
