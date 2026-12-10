@@ -115,8 +115,8 @@ export const buildClipArgs = (input: {
 };
 
 /**
- * Files to delete from a device's clip folder: clips beyond the newest `keep`, and partial files
- * left over from a crash. Files of other devices and other names are never selected.
+ * Files to delete from a device's clip folder: clips beyond the newest `keep`, and leftover files of a
+ * crash or kill: partial files (`.part`) and raw video/audio files (`.video`, `.audio`) of a mux. Files of other devices and other names are never selected.
  *
  * @param names File names in the folder
  * @param serial Serial number of the device
@@ -124,10 +124,12 @@ export const buildClipArgs = (input: {
  * @returns File names to delete
  */
 export const selectClipsToDelete = (names: string[], serial: string, keep: number): string[] => {
-    const pattern = new RegExp(`^${serial.replace(/[^A-Za-z0-9]/g, '\\$&')}_\\d{8}-\\d{6}\\.mp4(\\.part)?$`);
+    const pattern = new RegExp(
+        `^${serial.replace(/[^A-Za-z0-9]/g, '\\$&')}_\\d{8}-\\d{6}\\.mp4(\\.part|\\.video|\\.audio)?$`,
+    );
     const own = names.filter(name => pattern.test(name));
     const clips = own.filter(name => name.endsWith('.mp4')).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
-    return [...own.filter(name => name.endsWith('.part')), ...clips.slice(keep)];
+    return [...own.filter(name => !name.endsWith('.mp4')), ...clips.slice(keep)];
 };
 
 /**

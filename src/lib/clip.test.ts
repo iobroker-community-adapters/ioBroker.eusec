@@ -164,6 +164,21 @@ describe('clip => selectClipsToDelete', () => {
         expect(selectClipsToDelete([clip(1), `${clip(2)}.part`], 'S', 5)).to.deep.equal([`${clip(2)}.part`]);
     });
 
+    it('should delete leftover raw video and audio files of the device only', () => {
+        const names = [
+            clip(1),
+            `${clip(2)}.video`,
+            `${clip(2)}.audio`,
+            'OTHER_20261209-070000.mp4.video',
+            'OTHER_20261209-070000.mp4.audio',
+            'S_20261209-070000.mp4.audio.x',
+            'S_20261209-070000.video',
+            'S_20261209-0700.mp4.video',
+        ];
+        expect(selectClipsToDelete(names, 'S', 5).sort()).to.deep.equal([`${clip(2)}.audio`, `${clip(2)}.video`]);
+        expect(selectClipsToDelete([`${clip(2)}.video`], 'S', 0)).to.deep.equal([`${clip(2)}.video`]);
+    });
+
     it('should not touch files of other devices or other files', () => {
         const names = ['OTHER_20261209-070000.mp4', 'notes.txt', 'S_latest.mp4', clip(1), clip(2)];
         expect(selectClipsToDelete(names, 'S', 1)).to.deep.equal([clip(1)]);
