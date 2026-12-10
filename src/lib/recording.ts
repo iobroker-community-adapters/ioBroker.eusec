@@ -128,6 +128,9 @@ export const buildMuxArgs = (input: {
 /**
  * Duration of an MP4 from its mvhd box, for the log line that shows whether a download was cut short.
  *
+ * Known limit: `indexOf('mvhd')` relies on +faststart putting the header first; without it, bytes
+ * in the media data could match.
+ *
  * @param data MP4 file content (with +faststart the header is at the start)
  * @returns Seconds, undefined if no usable header is found
  */
@@ -144,6 +147,28 @@ export const mp4Duration = (data: Buffer): number | undefined => {
     const timescale = data.readUInt32BE(version === 1 ? at + 24 : at + 16);
     const duration = version === 1 ? Number(data.readBigUInt64BE(at + 28)) : data.readUInt32BE(at + 20);
     return timescale > 0 ? duration / timescale : undefined;
+};
+
+/**
+ * Duration of the MP4 file, read from its first 64 KB.
+ *
+ * @param file Path of the MP4 file
+ * @returns Seconds, undefined if the file cannot be read or has no usable header
+ */
+export const readMp4Duration = async (file: string): Promise<number | undefined> => {
+    const handle = await fs.open(file, 'r').catch(() => undefined);
+    if (!handle) {
+        return undefined;
+    }
+    try {
+        const buffer = Buffer.alloc(65_536);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        return mp4Duration(buffer.subarray(0, bytesRead));
+    } catch {
+        return undefined;
+    } finally {
+        await handle.close().catch(() => undefined);
+    }
 };
 
 /** The P2P command that asks a HomeBase 3 for a recording. */
@@ -382,7 +407,7 @@ export class RecordingDownloader {
             }
             const folder = path.join(this.options.dir, serial);
             const file = await this.save(folder, serial, filePath, transfer);
-            const seconds = mp4Duration(await fs.readFile(file));
+            const seconds = await readMp4Duration(file);
             await hooks.publish(serial, file);
             hooks.log.info(
                 `Recording of device ${serial} saved to ${file} (${
@@ -429,8 +454,12 @@ export class RecordingDownloader {
             const cancelDownload = (): void => {
                 try {
                     station.cancelDownload(device);
-                } catch {
-                    // nothing to cancel
+                } catch (error) {
+                    // Known limit: for camera types the library does not know, cancelDownload throws and the
+                    // HomeBase keeps sending until the library's own data timeout.
+                    this.hooks.log.debug(
+                        `Cannot cancel the download of device ${device.getSerial()}: ${(error as Error).message}`,
+                    );
                 }
             };
             const end = (error: Error | undefined, code = 0): void => {

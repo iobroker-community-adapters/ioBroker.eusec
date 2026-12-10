@@ -24,6 +24,7 @@ import {
     buildMuxArgs,
     detectionClipSource,
     mp4Duration,
+    readMp4Duration,
     recordingFileName,
     recordingPathOf,
     recordingWaitMs,
@@ -175,6 +176,33 @@ describe('recording => mp4Duration', () => {
         expect(mp4Duration(Buffer.from('mp4 data'))).to.equal(undefined);
         expect(mp4Duration(mp4WithDuration(17).subarray(0, 30))).to.equal(undefined);
         expect(mp4Duration(mp4WithDuration(17, 0, 0))).to.equal(undefined);
+    });
+});
+
+describe('recording => readMp4Duration', () => {
+    let dir: string;
+    beforeEach(async () => {
+        dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eusec-dur-'));
+    });
+    afterEach(async () => {
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    it('should read the header from the start of the file', async () => {
+        const file = path.join(dir, 'a.mp4');
+        await fs.writeFile(file, Buffer.concat([mp4WithDuration(17), Buffer.alloc(200_000)]));
+        expect(await readMp4Duration(file)).to.equal(17);
+    });
+
+    it('should not search beyond the first 64 KB', async () => {
+        const file = path.join(dir, 'b.mp4');
+        await fs.writeFile(file, Buffer.concat([Buffer.alloc(70_000), mp4WithDuration(17)]));
+        expect(await readMp4Duration(file)).to.equal(undefined);
+    });
+
+    it('should give undefined for a file that cannot be read', async () => {
+        expect(await readMp4Duration(path.join(dir, 'missing.mp4'))).to.equal(undefined);
+        expect(await readMp4Duration(dir)).to.equal(undefined);
     });
 });
 
