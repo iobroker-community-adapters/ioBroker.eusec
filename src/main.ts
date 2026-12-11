@@ -48,6 +48,7 @@ import {
     commonChanged,
     compareVersions,
     convertCamelCaseToSnakeCase,
+    deleteDeviceObjects,
     deleteEmptyUnknownChannels,
     ensureObject,
     findObsoleteStations,
@@ -1412,7 +1413,7 @@ export class euSec extends Adapter {
     }
 
     private onDeviceRemoved(device: Device): void {
-        this.delObjectAsync(device.getStateID('', 0), { recursive: true }).catch(error => {
+        deleteDeviceObjects(this as unknown as ioBroker.Adapter, device.getStateID('', 1)).catch(error => {
             this.logger.error(`Error deleting states of removed device`, error);
         });
         removeFiles(

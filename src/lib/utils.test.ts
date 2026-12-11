@@ -6,6 +6,7 @@ import {
     checkWriteConfirmation,
     commonChanged,
     compareVersions,
+    deleteDeviceObjects,
     deleteEmptyUnknownChannels,
     ensureObject,
     findObsoleteStations,
@@ -88,6 +89,7 @@ const fakeAdapter = (
     const created: [string, unknown][] = [];
     const deleted: string[] = [];
     const adapter = {
+        namespace: 'eusec.0',
         getObjectAsync: (id: string) => Promise.resolve(objects[id] ?? null),
         getAdapterObjectsAsync: () => Promise.resolve(objects),
         getStatesAsync: () => Promise.resolve({}),
@@ -501,5 +503,51 @@ describe('utils => findObsoleteStations', () => {
 
     it('should find nothing without objects', () => {
         expect(findObsoleteStations({}, 'eusec.0', ['T8010P1'])).to.deep.equal([]);
+    });
+});
+
+describe('utils => deleteDeviceObjects', () => {
+    const node = (type: string): ioBroker.Object =>
+        ({ type, common: { name: 'x' }, native: {} }) as unknown as ioBroker.Object;
+
+    it('should delete only the removed camera and keep the other cameras of its station', async () => {
+        // The former code deleted the whole device list T1.cameras, with every camera in it.
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1.cameras': node('folder'),
+            'eusec.0.T1.cameras.T2': node('device'),
+            'eusec.0.T1.cameras.T2.name': stateObject('name', 'string'),
+            'eusec.0.T1.cameras.T3': node('device'),
+            'eusec.0.T1.cameras.T3.name': stateObject('name', 'string'),
+        });
+        await deleteDeviceObjects(adapter, 'T1.cameras.T2');
+        expect(deleted).to.deep.equal(['T1.cameras.T2']);
+    });
+
+    it('should delete the device list once its last device is gone', async () => {
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1.cameras': node('folder'),
+            'eusec.0.T1.cameras.T2': node('device'),
+            'eusec.0.T1.cameras.T2.name': stateObject('name', 'string'),
+            'eusec.0.T1.station': node('device'),
+        });
+        await deleteDeviceObjects(adapter, 'T1.cameras.T2');
+        expect(deleted).to.deep.equal(['T1.cameras.T2', 'T1.cameras']);
+    });
+
+    it('should not take a device whose serial starts the same for a sibling', async () => {
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1.cameras': node('folder'),
+            'eusec.0.T1.cameras.T2': node('device'),
+            'eusec.0.T1.cameras.T2X': node('device'),
+        });
+        await deleteDeviceObjects(adapter, 'T1.cameras.T2X');
+        expect(deleted).to.deep.equal(['T1.cameras.T2X']);
+    });
+
+    it('should delete nothing beyond an id without a device list', async () => {
+        const { adapter, deleted } = fakeAdapter({});
+        await deleteDeviceObjects(adapter, 'T1');
+        await deleteDeviceObjects(adapter, '');
+        expect(deleted).to.deep.equal(['T1']);
     });
 });

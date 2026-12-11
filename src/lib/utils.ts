@@ -304,6 +304,34 @@ export const deleteEmptyUnknownChannels = async function (adapter: ioBroker.Adap
 };
 
 /**
+ * Deletes the objects of a device the account no longer has, and its device list (such as
+ * `<station>.cameras`) once no other device is left in it.
+ *
+ * @param adapter The adapter instance
+ * @param deviceId The device id without namespace, such as `<station>.cameras.<serial>`
+ */
+export const deleteDeviceObjects = async function (adapter: ioBroker.Adapter, deviceId: string): Promise<void> {
+    if (!deviceId) {
+        return;
+    }
+    await adapter.delObjectAsync(deviceId, { recursive: true });
+    const lastDot = deviceId.lastIndexOf('.');
+    if (lastDot <= 0) {
+        return;
+    }
+    const listId = deviceId.slice(0, lastDot);
+    const device = `${adapter.namespace}.${deviceId}`;
+    const listPrefix = `${adapter.namespace}.${listId}.`;
+    const objects = await adapter.getAdapterObjectsAsync();
+    const othersLeft = Object.keys(objects).some(
+        id => id.startsWith(listPrefix) && id !== device && !id.startsWith(`${device}.`),
+    );
+    if (!othersLeft) {
+        await adapter.delObjectAsync(listId);
+    }
+};
+
+/**
  * The role of a property state. A mapped role wins; otherwise the default follows the type, and
  * for numbers whether the state is writable: the repository rules allow `value` only read-only.
  *

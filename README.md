@@ -70,6 +70,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 - (typhosj) The livestream player can also be served over https, with a certificate from the ioBroker system settings, so it can be embedded in a visualisation opened over https. Switched on in the go2rtc settings; plain http stays available
 - (typhosj) A livestream no longer starts with a few seconds of sound and no picture. While the adapter holds the video back until a clean picture arrives, the sound of that time is now dropped as well, so players and event clips start with picture and sound together
 - (typhosj) The object tree follows the ioBroker rules: each station number is now a folder, the station itself (`<serial>.station`) is a device, and the device lists (such as `<serial>.cameras`) are folders that hold one device per camera. Writable numbers have the role level instead of value, and the connection states have the role indicator.connected. Existing objects are changed at the next start; the object IDs stay the same, so scripts and visualisations keep working
+- (typhosj) When a device is removed from the Eufy account, only its own objects are deleted. Before, the objects of all other devices of the same station went with it until the next start
 
 ### 3.6.6 (2026-12-05)
 - (@GermanBluefox) The ports of go2rtc are reported to js-controller 8, which warns when a port is used twice
