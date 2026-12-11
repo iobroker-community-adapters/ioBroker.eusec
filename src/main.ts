@@ -42,15 +42,18 @@ import childProcess from 'node:child_process';
 import pathToGo2rtc from 'go2rtc-static';
 import pathToFfmpeg from 'ffmpeg-for-homebridge';
 
-import { DeviceStateID, DataLocation, RoleMapping, StationStateID } from './lib/types';
+import { DeviceStateID, DataLocation, StationStateID } from './lib/types';
 import {
     checkWriteConfirmation,
     commonChanged,
     compareVersions,
     convertCamelCaseToSnakeCase,
     deleteEmptyUnknownChannels,
+    ensureObject,
+    findObsoleteStations,
     getImageAsHTML,
     handleUpdate,
+    propertyRole,
     removeFiles,
     setPropertyState,
     setStateChangedAsync,
@@ -224,36 +227,36 @@ export class euSec extends Adapter {
             },
             native: {},
         });
-        await this.setObjectNotExistsAsync('info.connection', {
+        await ensureObject(this, 'info.connection', {
             type: 'state',
             common: {
                 name: 'Global connection',
                 type: 'boolean',
-                role: 'indicator.connection',
+                role: 'indicator.connected',
                 read: true,
                 write: false,
             },
             native: {},
         });
         await this.setStateAsync('info.connection', { val: false, ack: true });
-        await this.setObjectNotExistsAsync('info.push_connection', {
+        await ensureObject(this, 'info.push_connection', {
             type: 'state',
             common: {
                 name: 'Push notification connection',
                 type: 'boolean',
-                role: 'indicator.connection',
+                role: 'indicator.connected',
                 read: true,
                 write: false,
             },
             native: {},
         });
         await this.setStateAsync('info.push_connection', { val: false, ack: true });
-        await this.setObjectNotExistsAsync('info.mqtt_connection', {
+        await ensureObject(this, 'info.mqtt_connection', {
             type: 'state',
             common: {
                 name: 'MQTT connection',
                 type: 'boolean',
-                role: 'indicator.connection',
+                role: 'indicator.connected',
                 read: true,
                 write: false,
             },
@@ -1123,23 +1126,10 @@ export class euSec extends Adapter {
                 state.states = numberProperty.states;
                 state.unit = numberProperty.unit;
                 state.step = numberProperty.steps;
-                state.role = RoleMapping[property.name] !== undefined ? RoleMapping[property.name] : 'value';
-                break;
-            }
-            case 'string': {
-                state.role = RoleMapping[property.name] !== undefined ? RoleMapping[property.name] : 'text';
-                break;
-            }
-            case 'boolean': {
-                state.role =
-                    RoleMapping[property.name] !== undefined
-                        ? RoleMapping[property.name]
-                        : property.writeable
-                          ? 'switch.enable'
-                          : 'state';
                 break;
             }
         }
+        state.role = propertyRole(property.name, property.type, property.writeable);
         return state;
     }
 
@@ -1191,8 +1181,8 @@ export class euSec extends Adapter {
     private async onDeviceAdded(device: Device): Promise<void> {
         this.logger.debug(`onDeviceAdded - device: ${device.getSerial()}`);
 
-        await this.setObjectNotExistsAsync(device.getStateID('', 0), {
-            type: 'channel',
+        await ensureObject(this, device.getStateID('', 0), {
+            type: 'folder',
             common: {
                 name: device.getStateChannel(),
             },
@@ -1447,28 +1437,28 @@ export class euSec extends Adapter {
             station.setStreamTimeouts({ streamDataWait: dataWait * 1000 });
         }
 
-        await this.setObjectNotExistsAsync(station.getStateID('', 0), {
-            type: 'device',
+        await ensureObject(this, station.getStateID('', 0), {
+            type: 'folder',
             common: {
                 name: station.getName(),
             },
             native: {},
         });
 
-        await this.setObjectNotExistsAsync(station.getStateID('', 1), {
-            type: 'channel',
+        await ensureObject(this, station.getStateID('', 1), {
+            type: 'device',
             common: {
                 name: station.getStateChannel(),
             },
             native: {},
         });
 
-        await this.setObjectNotExistsAsync(station.getStateID(StationStateID.CONNECTION), {
+        await ensureObject(this, station.getStateID(StationStateID.CONNECTION), {
             type: 'state',
             common: {
                 name: 'Connection',
                 type: 'boolean',
-                role: 'indicator.connection',
+                role: 'indicator.connected',
                 read: true,
                 write: false,
             },
@@ -1547,15 +1537,9 @@ export class euSec extends Adapter {
 
         // Delete obsolete stations
         try {
-            const allDevices = await this.getDevicesAsync();
-            const reg = new RegExp(`^${this.namespace}\\.[0-9A-Z]+$`);
-            for (const id of allDevices) {
-                if (id._id.match(reg)) {
-                    const serial = id._id.replace(`${this.namespace}.`, '');
-                    if (!stationSerials.includes(serial)) {
-                        await this.delObjectAsync(id._id, { recursive: true });
-                    }
-                }
+            const objects = await this.getAdapterObjectsAsync();
+            for (const id of findObsoleteStations(objects, this.namespace, stationSerials)) {
+                await this.delObjectAsync(id, { recursive: true });
             }
         } catch (error) {
             this.logger.error('Delete obsolete stations ERROR', error);
@@ -2332,12 +2316,12 @@ export class euSec extends Adapter {
     }
 
     private async onStationConnect(station: Station): Promise<void> {
-        await this.setObjectNotExistsAsync(station.getStateID(StationStateID.CONNECTION), {
+        await ensureObject(this, station.getStateID(StationStateID.CONNECTION), {
             type: 'state',
             common: {
                 name: 'Connection',
                 type: 'boolean',
-                role: 'indicator.connection',
+                role: 'indicator.connected',
                 read: true,
                 write: false,
             },
@@ -2347,12 +2331,12 @@ export class euSec extends Adapter {
     }
 
     private async onStationClose(station: Station): Promise<void> {
-        await this.setObjectNotExistsAsync(station.getStateID(StationStateID.CONNECTION), {
+        await ensureObject(this, station.getStateID(StationStateID.CONNECTION), {
             type: 'state',
             common: {
                 name: 'Connection',
                 type: 'boolean',
-                role: 'indicator.connection',
+                role: 'indicator.connected',
                 read: true,
                 write: false,
             },

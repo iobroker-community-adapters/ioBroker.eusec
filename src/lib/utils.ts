@@ -2,6 +2,7 @@ import path from 'node:path';
 import util from 'node:util';
 
 import type { ioBrokerLogger } from './log';
+import { RoleMapping } from './types';
 
 /**
  * Writes a status value if it changed. A failed write is ignored, as it always was meant to be:
@@ -282,8 +283,9 @@ export const handleUpdate = async function (
 };
 
 /**
- * Deletes the channels named "unknown" that hold no objects any more. The channels are found among
- * all objects of the instance, so a state without a value still counts as content.
+ * Deletes the containers named "unknown" that hold no objects any more. The containers are found
+ * among all objects of the instance, so a state without a value still counts as content. Older
+ * versions created them as channels, newer ones as folders.
  *
  * @param adapter The adapter instance
  */
@@ -292,13 +294,90 @@ export const deleteEmptyUnknownChannels = async function (adapter: ioBroker.Adap
     const ids = Object.keys(objects);
     for (const [id, obj] of Object.entries(objects)) {
         if (
-            obj.type === 'channel' &&
+            (obj.type === 'channel' || obj.type === 'folder') &&
             obj.common?.name === 'unknown' &&
             !ids.some(other => other.startsWith(`${id}.`))
         ) {
             await adapter.delObjectAsync(id);
         }
     }
+};
+
+/**
+ * The role of a property state. A mapped role wins; otherwise the default follows the type, and
+ * for numbers whether the state is writable: the repository rules allow `value` only read-only.
+ *
+ * @param name The library's property name
+ * @param type The state type
+ * @param writeable Whether the property can be written
+ */
+export const propertyRole = (name: string, type: string, writeable: boolean): string => {
+    if (RoleMapping[name] !== undefined) {
+        return RoleMapping[name];
+    }
+    switch (type) {
+        case 'number':
+            return writeable ? 'level' : 'value';
+        case 'string':
+            return 'text';
+        case 'boolean':
+            return writeable ? 'switch.enable' : 'state';
+        default:
+            return 'state';
+    }
+};
+
+/**
+ * Creates an object, or brings the type and role of an existing one to what this version wants.
+ * Everything else of a stored object stays, such as a name the user changed.
+ *
+ * @param adapter The adapter instance
+ * @param id The object id
+ * @param obj The object as this version creates it
+ */
+export const ensureObject = async function (
+    adapter: ioBroker.Adapter,
+    id: string,
+    obj: ioBroker.SettableObject,
+): Promise<void> {
+    const stored = await adapter.getObjectAsync(id);
+    if (!stored) {
+        await adapter.setObjectNotExistsAsync(id, obj);
+        return;
+    }
+    const role = (obj.common as { role?: string }).role;
+    const storedRole = (stored.common as { role?: string } | undefined)?.role;
+    if (stored.type !== obj.type || (role !== undefined && storedRole !== role)) {
+        await adapter.extendObjectAsync(
+            id,
+            (role === undefined ? { type: obj.type } : { type: obj.type, common: { role } }) as ioBroker.PartialObject,
+        );
+    }
+};
+
+/**
+ * The top-level station objects whose station the account no longer has. Older versions created
+ * them as devices, newer ones as folders.
+ *
+ * @param objects All objects of the instance
+ * @param namespace The instance namespace, such as eusec.0
+ * @param stationSerials The serial numbers of the account's stations
+ */
+export const findObsoleteStations = (
+    objects: Record<string, ioBroker.Object>,
+    namespace: string,
+    stationSerials: string[],
+): string[] => {
+    const prefix = `${namespace}.`;
+    return Object.entries(objects)
+        .filter(
+            ([id, obj]) =>
+                (obj.type === 'device' || obj.type === 'folder') &&
+                id.startsWith(prefix) &&
+                /^[0-9A-Z]+$/.test(id.slice(prefix.length)) &&
+                !stationSerials.includes(id.slice(prefix.length)),
+        )
+        .map(([id]) => id);
 };
 
 export const convertCamelCaseToSnakeCase = function (value: string): string {

@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { PropertyName } from 'eufy-security-client';
 
 import type { ioBrokerLogger } from './log';
 import {
@@ -6,7 +7,10 @@ import {
     commonChanged,
     compareVersions,
     deleteEmptyUnknownChannels,
+    ensureObject,
+    findObsoleteStations,
     handleUpdate,
+    propertyRole,
     setPropertyState,
     setStateChangedAsync,
 } from './utils';
@@ -90,6 +94,10 @@ const fakeAdapter = (
         getChannelsOfAsync: () => Promise.resolve([]),
         getDevicesAsync: () => Promise.resolve([]),
         setObjectAsync: (id: string, obj: unknown) => {
+            created.push([id, obj]);
+            return Promise.resolve({ id });
+        },
+        setObjectNotExistsAsync: (id: string, obj: unknown) => {
             created.push([id, obj]);
             return Promise.resolve({ id });
         },
@@ -264,6 +272,23 @@ describe('utils => deleteEmptyUnknownChannels', () => {
         expect(deleted).to.deep.equal(['eusec.0.T1.unknown']);
     });
 
+    it('should delete an empty unknown folder', async () => {
+        // Device containers are folders since the object structure follows the repository rules.
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1.unknown': { type: 'folder', common: { name: 'unknown' }, native: {} } as ioBroker.Object,
+        });
+        await deleteEmptyUnknownChannels(adapter);
+        expect(deleted).to.deep.equal(['eusec.0.T1.unknown']);
+    });
+
+    it('should keep an empty unknown device', async () => {
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1.unknown': { type: 'device', common: { name: 'unknown' }, native: {} } as ioBroker.Object,
+        });
+        await deleteEmptyUnknownChannels(adapter);
+        expect(deleted).to.deep.equal([]);
+    });
+
     it('should keep an empty channel with another name', async () => {
         const { adapter, deleted } = fakeAdapter({ 'eusec.0.T1.cameras': channel('cameras') });
         await deleteEmptyUnknownChannels(adapter);
@@ -355,5 +380,126 @@ describe('utils => checkWriteConfirmation', () => {
         const off = { ...written, val: false };
         const { adapter } = stateAdapter({ ...off });
         expect(await checkWriteConfirmation(adapter, id, off, 0)).to.equal('unconfirmed');
+    });
+});
+
+describe('utils => propertyRole', () => {
+    it('should give a writable number the role level', () => {
+        // role "value" is read-only in the repository rules (E1011).
+        expect(propertyRole('speakerVolume', 'number', true)).to.equal('level');
+    });
+
+    it('should give a read-only number the role value', () => {
+        expect(propertyRole('wifiRssi', 'number', false)).to.equal('value');
+    });
+
+    it('should prefer the mapped role over the default', () => {
+        expect(propertyRole(PropertyName.DeviceBattery, 'number', false)).to.equal('value.battery');
+        expect(propertyRole(PropertyName.DeviceMotionDetected, 'boolean', false)).to.equal('sensor.motion');
+        expect(propertyRole(PropertyName.Name, 'string', true)).to.equal('info.name');
+    });
+
+    it('should give strings text and booleans switch.enable or state', () => {
+        expect(propertyRole('nightvision', 'string', true)).to.equal('text');
+        expect(propertyRole('enabled', 'boolean', true)).to.equal('switch.enable');
+        expect(propertyRole('enabled', 'boolean', false)).to.equal('state');
+    });
+
+    it('should give any other type the role state', () => {
+        expect(propertyRole('pictureUrl', 'object', true)).to.equal('state');
+        expect(propertyRole('', '', false)).to.equal('state');
+    });
+});
+
+describe('utils => ensureObject', () => {
+    const folder = { type: 'folder', common: { name: 'Front door' }, native: {} } as ioBroker.SettableObject;
+    const connected = {
+        type: 'state',
+        common: { name: 'Connection', type: 'boolean', role: 'indicator.connected', read: true, write: false },
+        native: {},
+    } as ioBroker.SettableObject;
+
+    it('should create a missing object', async () => {
+        const { adapter, created, extended } = fakeAdapter({});
+        await ensureObject(adapter, 'T1', folder);
+        expect(created).to.deep.equal([['T1', folder]]);
+        expect(extended).to.deep.equal([]);
+    });
+
+    it('should turn a device of an older version into a folder and keep its name', async () => {
+        const { adapter, created, extended } = fakeAdapter({
+            T1: { type: 'device', common: { name: 'Renamed by the user' }, native: {} } as ioBroker.Object,
+        });
+        await ensureObject(adapter, 'T1', folder);
+        expect(extended).to.deep.equal([['T1', { type: 'folder' }]]);
+        expect(created).to.deep.equal([]);
+    });
+
+    it('should correct the role of a state and nothing else', async () => {
+        const { adapter, extended } = fakeAdapter({
+            'T1.station.connection': {
+                type: 'state',
+                common: { name: 'Connection', type: 'boolean', role: 'indicator.connection', read: true, write: false },
+                native: {},
+            } as ioBroker.Object,
+        });
+        await ensureObject(adapter, 'T1.station.connection', connected);
+        expect(extended).to.deep.equal([
+            ['T1.station.connection', { type: 'state', common: { role: 'indicator.connected' } }],
+        ]);
+    });
+
+    it('should leave an object alone that already has the type and role', async () => {
+        const { adapter, created, extended } = fakeAdapter({
+            T1: { type: 'folder', common: { name: 'Renamed by the user' }, native: {} } as ioBroker.Object,
+            'T1.station.connection': { ...connected, common: { ...connected.common, name: 'x' } } as ioBroker.Object,
+        });
+        await ensureObject(adapter, 'T1', folder);
+        await ensureObject(adapter, 'T1.station.connection', connected);
+        expect(created).to.deep.equal([]);
+        expect(extended).to.deep.equal([]);
+    });
+
+    it('should repair a stored object without common', async () => {
+        const { adapter, extended } = fakeAdapter({
+            'T1.station.connection': { type: 'state', native: {} } as unknown as ioBroker.Object,
+        });
+        await ensureObject(adapter, 'T1.station.connection', connected);
+        expect(extended).to.deep.equal([
+            ['T1.station.connection', { type: 'state', common: { role: 'indicator.connected' } }],
+        ]);
+    });
+});
+
+describe('utils => findObsoleteStations', () => {
+    const node = (type: string): ioBroker.Object =>
+        ({ type, common: { name: 'x' }, native: {} }) as unknown as ioBroker.Object;
+
+    it('should find station folders and devices of stations the account no longer has', () => {
+        const objects = {
+            'eusec.0.T8010P1': node('folder'),
+            'eusec.0.T8010P2': node('device'),
+            'eusec.0.T8010P3': node('folder'),
+        };
+        expect(findObsoleteStations(objects, 'eusec.0', ['T8010P3'])).to.deep.equal([
+            'eusec.0.T8010P1',
+            'eusec.0.T8010P2',
+        ]);
+    });
+
+    it('should ignore nested objects, other types and the instance objects', () => {
+        const objects = {
+            'eusec.0.T8010P1.station': node('device'),
+            'eusec.0.T8010P1.cameras': node('folder'),
+            'eusec.0.T8010P4': node('channel'),
+            'eusec.0.info': node('channel'),
+            'eusec.0.verify_code': node('state'),
+            'eusec.1.T8010P5': node('folder'),
+        };
+        expect(findObsoleteStations(objects, 'eusec.0', [])).to.deep.equal([]);
+    });
+
+    it('should find nothing without objects', () => {
+        expect(findObsoleteStations({}, 'eusec.0', ['T8010P1'])).to.deep.equal([]);
     });
 });
