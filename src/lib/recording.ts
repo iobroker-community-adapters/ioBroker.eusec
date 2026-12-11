@@ -304,9 +304,9 @@ export class RecordingDownloader {
             .clipLength(serial)
             .catch(() => undefined)
             .then(clipLength => {
-                const wait = recordingWaitMs(clipLength);
-                this.hooks.log.debug(`Recording ${filePath} of device ${serial} is fetched in ${wait / 1000} s`);
-                this.later(wait, () => this.enqueue(serial, filePath, wait, true));
+                const delayMs = recordingWaitMs(clipLength);
+                this.hooks.log.debug(`Recording ${filePath} of device ${serial} is fetched in ${delayMs / 1000} s`);
+                this.later(delayMs, () => this.enqueue(serial, filePath, delayMs, true));
             });
     }
 
