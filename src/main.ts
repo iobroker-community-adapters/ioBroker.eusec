@@ -54,6 +54,7 @@ import {
     findObsoleteStations,
     getImageAsHTML,
     handleUpdate,
+    pollingIntervalMinutes,
     propertyRole,
     removeFiles,
     setPropertyState,
@@ -380,7 +381,9 @@ export class euSec extends Adapter {
                 persistentData: persistentDriverData,
                 eventDurationSeconds: this.config.eventDuration,
                 p2pConnectionSetup: connectionType,
-                pollingIntervalMinutes: this.config.pollingInterval,
+                pollingIntervalMinutes: pollingIntervalMinutes(this.config.pollingInterval, message =>
+                    this.log.warn(message),
+                ),
                 acceptInvitations: this.config.acceptInvitations,
                 logging: {
                     level:

@@ -72,6 +72,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 - (typhosj) The object tree follows the ioBroker rules: each station number is now a folder, the station itself (`<serial>.station`) is a device, and the device lists (such as `<serial>.cameras`) are folders that hold one device per camera. Writable numbers have the role level instead of value, and the connection states have the role indicator.connected. Existing objects are changed at the next start; the object IDs stay the same, so scripts and visualisations keep working
 - (typhosj) When a device is removed from the Eufy account, only its own objects are deleted. Before, the objects of all other devices of the same station went with it until the next start
 - (typhosj) A camera keeps the time of its event picture until it has a new one. A HomeBase 3 sends the latest picture of every camera again after an event of any of them and after a restart, and the adapter wrote picture_url again each time, so all cameras showed the time of the last event anywhere, for example in the snapshot widget of vis-2-widgets-eusec (reported in the forum)
+- (typhosj) The polling interval for cloud data is limited to 1 to 1440 minutes. A value outside this range, for example set directly in the instance object, is corrected with a warning in the log; a very large value made the adapter query the Eufy cloud without pause
 
 ### 3.6.6 (2026-12-05)
 - (@GermanBluefox) The ports of go2rtc are reported to js-controller 8, which warns when a port is used twice

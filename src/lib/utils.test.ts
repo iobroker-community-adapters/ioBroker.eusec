@@ -11,6 +11,7 @@ import {
     ensureObject,
     findObsoleteStations,
     handleUpdate,
+    pollingIntervalMinutes,
     propertyRole,
     setPropertyState,
     setStateChangedAsync,
@@ -549,5 +550,48 @@ describe('utils => deleteDeviceObjects', () => {
         await deleteDeviceObjects(adapter, 'T1');
         await deleteDeviceObjects(adapter, '');
         expect(deleted).to.deep.equal(['T1']);
+    });
+});
+
+describe('utils => pollingIntervalMinutes', () => {
+    const run = (value: unknown): { result: number; warnings: string[] } => {
+        const warnings: string[] = [];
+        const result = pollingIntervalMinutes(value, (message: string) => warnings.push(message));
+        return { result, warnings };
+    };
+
+    it('should keep valid values without a warning, including both limits', () => {
+        for (const value of [1, 10, 1440]) {
+            expect(run(value)).to.deep.equal({ result: value, warnings: [] });
+        }
+    });
+
+    it('should clamp values outside 1 to 1440 and warn', () => {
+        // 0 or less would switch polling off; above 35791 minutes the timer overflows and fires every millisecond
+        for (const [value, expected] of [
+            [0, 1],
+            [-5, 1],
+            [0.4, 1],
+            [1441, 1440],
+            [35792, 1440],
+            [Number.MAX_SAFE_INTEGER, 1440],
+        ]) {
+            const { result, warnings } = run(value);
+            expect(result, String(value)).to.equal(expected);
+            expect(warnings, String(value)).to.have.length(1);
+        }
+    });
+
+    it('should round fractions to whole minutes and warn', () => {
+        expect(run(2.6).result).to.equal(3);
+        expect(run(2.6).warnings).to.have.length(1);
+    });
+
+    it('should use the default of 10 minutes for values that are not a finite number', () => {
+        [NaN, Infinity, -Infinity, '15', '', null, undefined, {}, [5], true].forEach((value, index) => {
+            const { result, warnings } = run(value);
+            expect(result, `case ${index}`).to.equal(10);
+            expect(warnings, `case ${index}`).to.have.length(1);
+        });
     });
 });

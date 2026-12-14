@@ -171,6 +171,35 @@ export const compareVersions = (a: string, b: string): number => {
     return 0;
 };
 
+const POLLING_INTERVAL_DEFAULT = 10;
+const POLLING_INTERVAL_MIN = 1;
+// one day; far below 35791 minutes, where the timer of eufy-security-client overflows and fires every millisecond
+const POLLING_INTERVAL_MAX = 1440;
+
+/**
+ * The cloud polling interval from the configuration, as whole minutes from 1 to 1440. The admin
+ * page enforces this range, but the value can also be edited in the instance object.
+ *
+ * @param value The configured value
+ * @param warn Receives a message when the value had to be changed
+ * @returns The interval to use
+ */
+export const pollingIntervalMinutes = (value: unknown, warn: (message: string) => void): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        warn(
+            `Polling interval ${JSON.stringify(value) ?? String(value)} is not a number, using ${POLLING_INTERVAL_DEFAULT} minutes.`,
+        );
+        return POLLING_INTERVAL_DEFAULT;
+    }
+    const minutes = Math.min(POLLING_INTERVAL_MAX, Math.max(POLLING_INTERVAL_MIN, Math.round(value)));
+    if (minutes !== value) {
+        warn(
+            `Polling interval ${value} is outside ${POLLING_INTERVAL_MIN} to ${POLLING_INTERVAL_MAX} whole minutes, using ${minutes} minutes.`,
+        );
+    }
+    return minutes;
+};
+
 export const deleteStates = async function (adapter: ioBroker.Adapter, property: string): Promise<void> {
     const states = await adapter.getStatesAsync(`*.${property}`);
     if (states) {
