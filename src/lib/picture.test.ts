@@ -8,6 +8,7 @@ import {
     describePictureData,
     getPictureExtension,
     isFixedSizeV2Picture,
+    isStoredPicture,
     redecodeV2Picture,
     schedulePictureOverP2P,
     withQuality,
@@ -47,6 +48,44 @@ describe('picture => getPictureExtension', () => {
         expect(
             getPictureExtension({ data: 'ffd8' as unknown as Buffer, type: { ext: 'jpg', mime: 'image/jpeg' } }),
         ).to.equal(undefined);
+    });
+});
+
+describe('picture => isStoredPicture', () => {
+    const URL = '/files/eusec.0/T8030/last_event/T8113.jpg';
+    const stored = { file: Buffer.from(JPEG_HEAD), url: URL };
+
+    it('should recognise the picture already stored under the same URL (forum topic 85673)', () => {
+        expect(isStoredPicture(stored, { data: Buffer.from(JPEG_HEAD), url: URL })).to.equal(true);
+    });
+
+    it('should not recognise a picture whose bytes differ', () => {
+        const other = Buffer.from(JPEG_HEAD);
+        other[other.length - 1] ^= 1;
+        expect(isStoredPicture(stored, { data: other, url: URL })).to.equal(false);
+    });
+
+    it('should not recognise a picture that is one byte longer', () => {
+        const longer = Buffer.concat([JPEG_HEAD, Buffer.from([0xd9])]);
+        expect(isStoredPicture(stored, { data: longer, url: URL })).to.equal(false);
+    });
+
+    it('should not recognise the picture when the state holds another URL or none', () => {
+        const data = Buffer.from(JPEG_HEAD);
+        expect(
+            isStoredPicture({ ...stored, url: '/files/eusec.0/T8030/last_event/T8113.png' }, { data, url: URL }),
+        ).to.equal(false);
+        expect(isStoredPicture({ ...stored, url: '' }, { data, url: URL })).to.equal(false);
+        expect(isStoredPicture({ ...stored, url: null }, { data, url: URL })).to.equal(false);
+    });
+
+    it('should not recognise the picture when no file is stored', () => {
+        const data = Buffer.from(JPEG_HEAD);
+        expect(isStoredPicture({ file: undefined, url: URL }, { data, url: URL })).to.equal(false);
+        expect(isStoredPicture({ file: Buffer.alloc(0), url: URL }, { data: Buffer.alloc(0), url: URL })).to.equal(
+            false,
+        );
+        expect(isStoredPicture({ file: JPEG_HEAD.toString('latin1'), url: URL }, { data, url: URL })).to.equal(false);
     });
 });
 

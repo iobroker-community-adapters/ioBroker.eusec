@@ -19,6 +19,31 @@ export const getPictureExtension = function (picture: Partial<Picture> | undefin
 };
 
 /**
+ * Tells whether an event picture is the one the adapter already stored and published. A station
+ * such as the HomeBase 3 hands out the latest picture of every camera again after an event of any
+ * of them and after a restart; writing `picture_url` again then gives all cameras the same `ts`,
+ * which the vis-2 snapshot widget shows as the age of the picture (forum topic 85673).
+ *
+ * @param stored the stored picture
+ * @param stored.file content of the stored picture file, `undefined` when there is none
+ * @param stored.url current value of `picture_url`
+ * @param picture the new picture
+ * @param picture.data picture data emitted by eufy-security-client
+ * @param picture.url URL the picture would be published under
+ */
+export const isStoredPicture = function (
+    stored: { file: unknown; url: unknown },
+    picture: { data: Buffer; url: string },
+): boolean {
+    return (
+        stored.url === picture.url &&
+        Buffer.isBuffer(stored.file) &&
+        stored.file.length > 0 &&
+        stored.file.equals(picture.data)
+    );
+};
+
+/**
  * Describes undecodable picture data for the log: its length and, for eufy's
  * `<format>:<serial>:...` blobs, the format prefix (e.g. `v8_eufysecurity`), so a report
  * tells which image format the client did not handle.

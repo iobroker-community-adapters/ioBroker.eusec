@@ -63,7 +63,7 @@ import {
 } from './lib/utils';
 import { handleMessage } from './lib/messages';
 import type { PersistentData } from './lib/interfaces';
-import { describePictureData, getPictureExtension, schedulePictureOverP2P } from './lib/picture';
+import { describePictureData, getPictureExtension, isStoredPicture, schedulePictureOverP2P } from './lib/picture';
 import { ioBrokerLogger } from './lib/log';
 import {
     applyEufyApiCompatibility,
@@ -1784,16 +1784,25 @@ export class euSec extends Adapter {
                 }
                 const fileName = `${device.getSerial()}.${ext}`;
                 const filePath = path.join(device.getStationSerial(), DataLocation.LAST_EVENT);
+                const url = `/files/${this.namespace}/${device.getStationSerial()}/${DataLocation.LAST_EVENT}/${fileName}`;
+                const urlId = device.getStateID(DeviceStateID.PICTURE_URL);
+                const stored = {
+                    file: await this.readFileAsync(this.namespace, path.join(filePath, fileName)).then(
+                        result => result.file,
+                        () => undefined,
+                    ),
+                    url: (await this.getStateAsync(urlId))?.val,
+                };
+                if (isStoredPicture(stored, { data: picture.data, url })) {
+                    this.logger.debug(`Event picture of device ${device.getSerial()} is unchanged, keeping its time`);
+                    return;
+                }
                 if (!(await this.fileExistsAsync(this.namespace, filePath))) {
                     await this.mkdirAsync(this.namespace, filePath);
                 }
                 await this.writeFileAsync(this.namespace, path.join(filePath, fileName), picture.data);
 
-                await this.setStateAsync(
-                    device.getStateID(DeviceStateID.PICTURE_URL),
-                    `/files/${this.namespace}/${device.getStationSerial()}/${DataLocation.LAST_EVENT}/${fileName}`,
-                    true,
-                );
+                await this.setStateAsync(urlId, url, true);
                 await setStateChangedAsync(
                     this,
                     device.getStateID(DeviceStateID.PICTURE_HTML),
