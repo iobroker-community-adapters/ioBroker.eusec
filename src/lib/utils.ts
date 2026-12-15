@@ -333,31 +333,73 @@ export const deleteEmptyUnknownChannels = async function (adapter: ioBroker.Adap
 };
 
 /**
+ * Whether another adapter (history, SQL, InfluxDB and the like) has settings on the object.
+ *
+ * @param obj The object
+ */
+export const hasCustomSettings = (obj: ioBroker.Object | null | undefined): boolean =>
+    Object.values(obj?.common?.custom ?? {}).some(Boolean);
+
+/**
+ * Deletes an object and everything below it, except the objects with custom settings: deleting
+ * them would drop the history, SQL or InfluxDB settings the user made. Those objects stay, with
+ * the containers above them, for the user to delete in the object view.
+ *
+ * @param adapter The adapter instance
+ * @param id The id, with or without namespace
+ * @param objects All objects of the instance, read again when not given
+ * @returns The full ids of the objects kept
+ */
+export const deleteObjectTree = async function (
+    adapter: ioBroker.Adapter,
+    id: string,
+    objects?: Record<string, ioBroker.Object>,
+): Promise<string[]> {
+    const root = id.startsWith(`${adapter.namespace}.`) ? id : `${adapter.namespace}.${id}`;
+    const all = objects ?? (await adapter.getAdapterObjectsAsync());
+    const tree = Object.keys(all).filter(other => other === root || other.startsWith(`${root}.`));
+    const kept = tree.filter(other => hasCustomSettings(all[other]));
+    if (!kept.length) {
+        await adapter.delObjectAsync(id, { recursive: true });
+        return [];
+    }
+    for (const other of tree) {
+        if (!kept.some(keep => keep === other || keep.startsWith(`${other}.`))) {
+            await adapter.delObjectAsync(other);
+        }
+    }
+    return kept;
+};
+
+/**
  * Deletes the objects of a device the account no longer has, and its device list (such as
- * `<station>.cameras`) once no other device is left in it.
+ * `<station>.cameras`) once no other device is left in it. Objects with custom settings stay, see
+ * deleteObjectTree, and so does the device list above them.
  *
  * @param adapter The adapter instance
  * @param deviceId The device id without namespace, such as `<station>.cameras.<serial>`
+ * @returns The full ids of the objects kept
  */
-export const deleteDeviceObjects = async function (adapter: ioBroker.Adapter, deviceId: string): Promise<void> {
+export const deleteDeviceObjects = async function (adapter: ioBroker.Adapter, deviceId: string): Promise<string[]> {
     if (!deviceId) {
-        return;
+        return [];
     }
-    await adapter.delObjectAsync(deviceId, { recursive: true });
+    const objects = await adapter.getAdapterObjectsAsync();
+    const kept = await deleteObjectTree(adapter, deviceId, objects);
     const lastDot = deviceId.lastIndexOf('.');
-    if (lastDot <= 0) {
-        return;
+    if (kept.length || lastDot <= 0) {
+        return kept;
     }
     const listId = deviceId.slice(0, lastDot);
     const device = `${adapter.namespace}.${deviceId}`;
     const listPrefix = `${adapter.namespace}.${listId}.`;
-    const objects = await adapter.getAdapterObjectsAsync();
     const othersLeft = Object.keys(objects).some(
         id => id.startsWith(listPrefix) && id !== device && !id.startsWith(`${device}.`),
     );
     if (!othersLeft) {
         await adapter.delObjectAsync(listId);
     }
+    return kept;
 };
 
 /**

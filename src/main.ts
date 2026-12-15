@@ -50,6 +50,7 @@ import {
     convertCamelCaseToSnakeCase,
     deleteDeviceObjects,
     deleteEmptyUnknownChannels,
+    deleteObjectTree,
     ensureObject,
     findObsoleteStations,
     getImageAsHTML,
@@ -1415,10 +1416,25 @@ export class euSec extends Adapter {
         }
     }
 
+    /**
+     * Tells the user which obsolete objects stayed because another adapter has settings on them.
+     *
+     * @param kept The full ids of the objects kept
+     */
+    private logKeptObjects(kept: string[]): void {
+        if (kept.length) {
+            this.logger.info(
+                `Kept ${kept.length} obsolete objects because history or another adapter has settings on them: ${kept.join(', ')}. Delete them in the object view once you no longer need them.`,
+            );
+        }
+    }
+
     private onDeviceRemoved(device: Device): void {
-        deleteDeviceObjects(this as unknown as ioBroker.Adapter, device.getStateID('', 1)).catch(error => {
-            this.logger.error(`Error deleting states of removed device`, error);
-        });
+        deleteDeviceObjects(this as unknown as ioBroker.Adapter, device.getStateID('', 1))
+            .then(kept => this.logKeptObjects(kept))
+            .catch(error => {
+                this.logger.error(`Error deleting states of removed device`, error);
+            });
         removeFiles(
             this as unknown as ioBroker.Adapter,
             device.getStationSerial(),
@@ -1517,9 +1533,11 @@ export class euSec extends Adapter {
     }
 
     private onStationRemoved(station: Station): void {
-        this.delObjectAsync(station.getStateID('', 0), { recursive: true }).catch(error => {
-            this.logger.error(`Error deleting states of removed station`, error);
-        });
+        deleteObjectTree(this as unknown as ioBroker.Adapter, station.getStateID('', 0))
+            .then(kept => this.logKeptObjects(kept))
+            .catch(error => {
+                this.logger.error(`Error deleting states of removed station`, error);
+            });
         this.delFileAsync(this.namespace, station.getSerial()).catch(error => {
             this.logger.error(`Error deleting fs contents of removed station`, error);
         });
@@ -1543,7 +1561,7 @@ export class euSec extends Adapter {
         try {
             const objects = await this.getAdapterObjectsAsync();
             for (const id of findObsoleteStations(objects, this.namespace, stationSerials)) {
-                await this.delObjectAsync(id, { recursive: true });
+                this.logKeptObjects(await deleteObjectTree(this, id, objects));
             }
         } catch (error) {
             this.logger.error('Delete obsolete stations ERROR', error);
@@ -1564,7 +1582,7 @@ export class euSec extends Adapter {
                             devices[deviceSerials.indexOf(serial)].getStateChannel() !== 'unknown' &&
                             stateChannel === 'unknown')
                     ) {
-                        await this.delObjectAsync(id._id, { recursive: true });
+                        this.logKeptObjects(await deleteObjectTree(this, id._id));
                     }
                 }
             }
@@ -1589,7 +1607,7 @@ export class euSec extends Adapter {
                         ? await this.eufy.getDevice(deviceSerial)
                         : await this.eufy.getStation(stationSerial);
                     if (!owner.hasProperty(propertyName)) {
-                        await this.delObjectAsync(stateid);
+                        this.logKeptObjects(await deleteObjectTree(this, stateid, objects));
                     }
                 } catch (error) {
                     if (!(error instanceof DeviceNotFoundError) && !(error instanceof StationNotFoundError)) {

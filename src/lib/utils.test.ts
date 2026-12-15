@@ -8,9 +8,11 @@ import {
     compareVersions,
     deleteDeviceObjects,
     deleteEmptyUnknownChannels,
+    deleteObjectTree,
     ensureObject,
     findObsoleteStations,
     handleUpdate,
+    hasCustomSettings,
     pollingIntervalMinutes,
     propertyRole,
     setPropertyState,
@@ -507,6 +509,9 @@ describe('utils => findObsoleteStations', () => {
     });
 });
 
+const withCustom = (obj: ioBroker.Object, custom: unknown): ioBroker.Object =>
+    ({ ...obj, common: { ...obj.common, custom } }) as unknown as ioBroker.Object;
+
 describe('utils => deleteDeviceObjects', () => {
     const node = (type: string): ioBroker.Object =>
         ({ type, common: { name: 'x' }, native: {} }) as unknown as ioBroker.Object;
@@ -550,6 +555,84 @@ describe('utils => deleteDeviceObjects', () => {
         await deleteDeviceObjects(adapter, 'T1');
         await deleteDeviceObjects(adapter, '');
         expect(deleted).to.deep.equal(['T1']);
+    });
+
+    it('should keep the device list when an object of the device stays for its custom settings', async () => {
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1.cameras': node('folder'),
+            'eusec.0.T1.cameras.T2': node('device'),
+            'eusec.0.T1.cameras.T2.battery': withCustom(stateObject('battery', 'number'), { 'history.0': {} }),
+            'eusec.0.T1.cameras.T2.name': stateObject('name', 'string'),
+        });
+        expect(await deleteDeviceObjects(adapter, 'T1.cameras.T2')).to.deep.equal(['eusec.0.T1.cameras.T2.battery']);
+        expect(deleted).to.deep.equal(['eusec.0.T1.cameras.T2.name']);
+    });
+});
+
+describe('utils => hasCustomSettings', () => {
+    const state = stateObject('battery', 'number');
+
+    it('should see an entry of another adapter', () => {
+        expect(hasCustomSettings(withCustom(state, { 'history.0': { enabled: true } }))).to.equal(true);
+    });
+
+    it('should not count missing, empty or cleared custom settings', () => {
+        // js-controller sets an entry to null when the user switches the adapter off for the object
+        expect(hasCustomSettings(state)).to.equal(false);
+        expect(hasCustomSettings(withCustom(state, {}))).to.equal(false);
+        expect(hasCustomSettings(withCustom(state, { 'history.0': null }))).to.equal(false);
+        expect(hasCustomSettings(withCustom(state, null))).to.equal(false);
+        expect(hasCustomSettings(null)).to.equal(false);
+        expect(hasCustomSettings({ type: 'state' } as unknown as ioBroker.Object)).to.equal(false);
+    });
+});
+
+describe('utils => deleteObjectTree', () => {
+    const node = (type: string): ioBroker.Object =>
+        ({ type, common: { name: 'x' }, native: {} }) as unknown as ioBroker.Object;
+
+    it('should delete the whole tree at once when nothing has custom settings', async () => {
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1': node('folder'),
+            'eusec.0.T1.station': node('device'),
+            'eusec.0.T1.station.name': stateObject('name', 'string'),
+        });
+        expect(await deleteObjectTree(adapter, 'T1')).to.deep.equal([]);
+        expect(deleted).to.deep.equal(['T1']);
+    });
+
+    it('should keep objects with custom settings and the containers above them', async () => {
+        const { adapter, deleted } = fakeAdapter({
+            'eusec.0.T1': node('folder'),
+            'eusec.0.T1.station': node('device'),
+            'eusec.0.T1.station.battery': withCustom(stateObject('battery', 'number'), {
+                'influxdb.0': { enabled: true },
+            }),
+            'eusec.0.T1.station.name': stateObject('name', 'string'),
+            'eusec.0.T1.cameras': node('folder'),
+            'eusec.0.T1.cameras.T2': node('device'),
+            'eusec.0.T1X': node('folder'),
+            'eusec.0.T1X.station.battery': withCustom(stateObject('battery', 'number'), { 'history.0': {} }),
+        });
+        expect(await deleteObjectTree(adapter, 'eusec.0.T1')).to.deep.equal(['eusec.0.T1.station.battery']);
+        expect(deleted).to.deep.equal(['eusec.0.T1.station.name', 'eusec.0.T1.cameras', 'eusec.0.T1.cameras.T2']);
+    });
+
+    it('should keep a single state with custom settings', async () => {
+        const id = 'eusec.0.T1.station.old_property';
+        const objects = { [id]: withCustom(stateObject('old_property', 'number'), { 'sql.0': { enabled: true } }) };
+        const { adapter, deleted } = fakeAdapter(objects);
+        expect(await deleteObjectTree(adapter, id, objects)).to.deep.equal([id]);
+        expect(deleted).to.deep.equal([]);
+    });
+
+    it('should delete a state whose custom settings were cleared', async () => {
+        const id = 'eusec.0.T1.station.old_property';
+        const { adapter, deleted } = fakeAdapter({
+            [id]: withCustom(stateObject('old_property', 'number'), { 'history.0': null }),
+        });
+        expect(await deleteObjectTree(adapter, id)).to.deep.equal([]);
+        expect(deleted).to.deep.equal([id]);
     });
 });
 
