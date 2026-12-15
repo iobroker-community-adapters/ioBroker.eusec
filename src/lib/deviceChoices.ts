@@ -29,7 +29,7 @@ export interface DeviceChoice {
 
 /** One entry of a `selectSendTo` list. */
 export interface SerialOption {
-    label: string | { en: string; de: string };
+    label: string;
     value: string;
     /** Shown as it is: device names and serial numbers are not translation keys. */
     noTranslation: true;
@@ -78,7 +78,8 @@ export const buildSerialOptions = (choices: DeviceChoice[], saved: unknown): Ser
     for (const serial of parseSerialList(saved)) {
         if (!known.has(serial)) {
             options.push({
-                label: { en: `${serial} (not connected)`, de: `${serial} (nicht verbunden)` },
+                // English only: admin texts are either English or translated into all languages
+                label: `${serial} (not connected)`,
                 value: serial,
                 noTranslation: true,
             });

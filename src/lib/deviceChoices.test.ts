@@ -20,11 +20,7 @@ describe('deviceChoices => buildSerialOptions', () => {
     it('should keep a saved serial the adapter does not know, so it can still be removed', () => {
         expect(buildSerialOptions([door], ['t8010p0000000001', 'T84A1P1025022A63'])).to.deep.equal([
             { label: 'Front door (T84A1, T84A1P1025022A63)', value: 'T84A1P1025022A63', noTranslation: true },
-            {
-                label: { en: 'T8010P0000000001 (not connected)', de: 'T8010P0000000001 (nicht verbunden)' },
-                value: 'T8010P0000000001',
-                noTranslation: true,
-            },
+            { label: 'T8010P0000000001 (not connected)', value: 'T8010P0000000001', noTranslation: true },
         ]);
     });
 
