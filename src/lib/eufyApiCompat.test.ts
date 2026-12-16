@@ -888,6 +888,60 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         });
     });
 
+    describe('RTSP livestream status of a channel without device', () => {
+        type StatusClient = {
+            devices: Record<string, unknown>;
+            emit: (event: string, ...args: unknown[]) => boolean;
+            onStartStationRTSPLivestream: (station: Station, channel: number) => void;
+            onStopStationRTSPLivestream: (station: Station, channel: number) => void;
+        };
+        const station = { getSerial: (): string => 'T8010P0000000000' } as Station;
+        const doorbell = {
+            getStationSerial: (): string => 'T8010P0000000000',
+            getSerial: (): string => 'T8214P0000000000',
+            getChannel: (): number => 2,
+        };
+        const events: unknown[][] = [];
+        const client = Object.create(EufySecurity.prototype) as StatusClient;
+        client.devices = { T8214P0000000000: doorbell };
+        client.emit = (...args: unknown[]): boolean => events.push(args) > 0;
+        const settled = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 20));
+        const channelMessages = (): string[] => messages.filter(message => message.includes('has no device'));
+
+        beforeEach(() => {
+            events.length = 0;
+        });
+
+        it('should hand on the status of a channel with a device', async () => {
+            client.onStartStationRTSPLivestream(station, 2);
+            client.onStopStationRTSPLivestream(station, 2);
+            await settled();
+            expect(events).to.deep.equal([
+                ['station rtsp livestream start', station, doorbell],
+                ['station rtsp livestream stop', station, doorbell],
+            ]);
+            expect(channelMessages()).to.have.length(0);
+        });
+
+        it('should drop the status of a channel without device, which the library logs as an error (#212)', async () => {
+            client.onStopStationRTSPLivestream(station, 0);
+            client.onStartStationRTSPLivestream(station, 0);
+            await settled();
+            expect(events).to.have.length(0);
+            expect(channelMessages()).to.have.length(1);
+            expect(channelMessages()[0]).to.include('channel 0 of station T8010P0000000000');
+        });
+
+        it('should drop the status of another station and say nothing more', async () => {
+            const other = { getSerial: (): string => 'T8010P1111111111' } as Station;
+            client.onStopStationRTSPLivestream(other, 2);
+            client.onStopStationRTSPLivestream(station, -1);
+            await settled();
+            expect(events).to.have.length(0);
+            expect(channelMessages()).to.have.length(1);
+        });
+    });
+
     describe('HomeBase 3 download', () => {
         const stationSerial = 'T8030P0000000000';
         const recording = '/zx/hdd_data1/Camera04/202612/20261210082247/20261210082247.zxvideo';

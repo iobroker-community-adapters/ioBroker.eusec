@@ -20,6 +20,7 @@
  * 11. Empty station list: the cloud can answer a stored login with empty lists instead of an error - same.
  * 12. HomeBase 3 download: the library sends a request the station refuses (-104) - same.
  * 13. Event picture size: the library's size detection misses the width of stacked and portrait pictures - same.
+ * 14. RTSP livestream status: a station reports it for a channel without device, logged as an error each time - same.
  *
  * ## 1. Success code
  *
@@ -264,6 +265,18 @@
  *
  * Remove this shim once the library finds the width of such pictures itself; development has ended,
  * so most likely never.
+ *
+ * ## 14. RTSP livestream status
+ *
+ * A station reports the number of RTSP viewers of a channel (P2P notification 6246), and the library
+ * turns it into the events `station rtsp livestream start` and `stop` of the device on that channel.
+ * A HomeBase 2 (T8010) sent it for channel 0 after every doorbell event, though none of its devices
+ * uses that channel any more; the library logged `Station stop rtsp livestream error` with a
+ * `DeviceNotFoundError` each time (#212). The adapter does not use these events. The shim hands on
+ * the status of a channel with a device and drops the rest, saying so once.
+ *
+ * Remove this shim once the library ignores the status of a channel without device; development has
+ * ended, so most likely never.
  */
 
 import {
@@ -838,4 +851,33 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
         }
         return { jpeg, width, height, subsampling, lowConfidence };
     };
+
+    // 14. Drop the RTSP livestream status of a station channel without device.
+    // The handlers and the device lookup are private in the typings; the library calls them through `this`.
+    type StatusHandler = (this: StatusClient, station: Station, channel: number) => void;
+    type StatusClient = {
+        getStationDevice: (stationSN: string, channel: number) => Promise<Device>;
+        onStartStationRTSPLivestream: StatusHandler;
+        onStopStationRTSPLivestream: StatusHandler;
+    };
+    const statusClient = EufySecurity.prototype as unknown as StatusClient;
+    let reportedChannelWithoutDevice = false;
+
+    for (const name of ['onStartStationRTSPLivestream', 'onStopStationRTSPLivestream'] as const) {
+        const originalHandler = statusClient[name];
+        statusClient[name] = function (this: StatusClient, station: Station, channel: number): void {
+            // The lookup waits for the device list, as the library's own handler does.
+            this.getStationDevice(station.getSerial(), channel).then(
+                () => originalHandler.call(this, station, channel),
+                () => {
+                    if (!reportedChannelWithoutDevice) {
+                        reportedChannelWithoutDevice = true;
+                        log(
+                            `The livestream status of channel ${channel} of station ${station.getSerial()} has no device on that channel. The adapter ignores such a status instead of logging an error for it.`,
+                        );
+                    }
+                },
+            );
+        };
+    }
 };
