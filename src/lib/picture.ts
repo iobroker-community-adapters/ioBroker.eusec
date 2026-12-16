@@ -111,7 +111,7 @@ export const schedulePictureOverP2P = function (
  * eufy-security-client's keyless decoder for `v2_eufysecurity` pictures. The package does not export
  * it, so it is loaded by its file path.
  */
-const V2_DECODER = path.join(path.dirname(require.resolve('eufy-security-client')), 'http', 'decodeImageV2.js');
+export const V2_DECODER = path.join(path.dirname(require.resolve('eufy-security-client')), 'http', 'decodeImageV2.js');
 
 let fixedSizeV2Header: Buffer | undefined;
 
@@ -268,33 +268,126 @@ export const withQuality = function (jpeg: Buffer, quality: number): Buffer {
 };
 
 /**
- * Runs the client's size detection in a worker; see redecodeV2Picture. Sends the picture and the
- * histogram of its RGB values for contrastQuality.
+ * Runs the client's size detection in a worker, then checks the width it found; see detectV2Picture.
+ *
+ * The scan is one row of MCUs (blocks of 8 or 16 pixels) after another, whatever the width, so one
+ * decode serves every width: for a width of n blocks, the block below block k is block k + n. The
+ * right width is the one where the bottom row of each block runs on best into the top row of the
+ * block below. The client only tries widths within 25 % of a standard size, which misses the stacked
+ * picture of a dual camera (640x864, #212) and portrait pictures; this check tries half to twice the
+ * width it found. Sends the picture, its size and the histogram of its RGB values for contrastQuality.
  */
-const REDECODE_WORKER = `
+const DETECT_WORKER = `
 const path = require('node:path');
 const { parentPort, workerData } = require('node:worker_threads');
+const decoder = require(workerData.decoder);
+const jpegJs = require(require.resolve('jpeg-js', { paths: [path.dirname(workerData.decoder)] }));
+const decode = jpeg => jpegJs.decode(jpeg, { tolerantDecoding: true, maxResolutionInMP: 400, maxMemoryUsageInMB: 1024 });
+const MCU_SIZE = { '4:2:0': [16, 16], '4:2:2': [16, 8], '4:4:4': [8, 8] };
+const fitWidth = (result, image) => {
+    const [blockWidth, blockHeight] = MCU_SIZE[result.subsampling] || [];
+    if (!blockWidth || result.width % blockWidth || result.height % blockHeight) return result;
+    const columns = result.width / blockWidth;
+    const blocks = columns * (result.height / blockHeight);
+    const offset = (block, row) =>
+        ((Math.floor(block / columns) * blockHeight + row) * result.width + (block % columns) * blockWidth) * 4;
+    const seam = across => {
+        let sum = 0;
+        for (let block = 0; block + across < blocks; block++) {
+            const upper = offset(block, blockHeight - 1);
+            const lower = offset(block + across, 0);
+            for (let x = 0; x < blockWidth * 4; x += 4) sum += Math.abs(image.data[upper + x] - image.data[lower + x]);
+        }
+        return sum / Math.max(1, blocks - across);
+    };
+    let best = columns;
+    let bestSeam = seam(columns);
+    for (let across = Math.max(4, Math.ceil(columns / 2)); across <= columns * 2; across++) {
+        const value = seam(across);
+        if (value < bestSeam) {
+            best = across;
+            bestSeam = value;
+        }
+    }
+    if (best === columns) return result;
+    const width = best * blockWidth;
+    const tail = result.jpeg.subarray(decoder.buildJpegPrefix(1, 1, result.subsampling).length);
+    const build = height => Buffer.concat([decoder.buildJpegPrefix(width, height, result.subsampling), tail]);
+    // The scan can hold up to one row of the client's width more than its picture, at most two rows
+    // of the new width. A height beyond the scan fails to decode.
+    let height = Math.floor(blocks / best) * blockHeight;
+    for (let extra = 0; extra < 2; extra++) {
+        try {
+            decode(build(height + blockHeight));
+        } catch {
+            break;
+        }
+        height += blockHeight;
+    }
+    return { ...result, jpeg: build(height), width, height };
+};
 const histogram = jpeg => {
-    const jpegJs = require(require.resolve('jpeg-js', { paths: [path.dirname(workerData.decoder)] }));
-    const { data } = jpegJs.decode(jpeg, { tolerantDecoding: true, maxResolutionInMP: 400, maxMemoryUsageInMB: 1024 });
+    const { data } = decode(jpeg);
     const counts = new Array(256).fill(0);
     for (let i = 0; i < data.length; i++) {
         if (i % 4 !== 3) counts[data[i]]++;
     }
     return counts;
 };
-require(workerData.decoder)
+decoder
     .decodeV2ImageAuto(Buffer.from(workerData.data))
+    .then(result => {
+        if (!result) return null;
+        const fitted = fitWidth(result, decode(result.jpeg));
+        return { ...fitted, detectedWidth: result.width, detectedHeight: result.height, histogram: histogram(fitted.jpeg) };
+    })
     .then(
-        result => parentPort.postMessage(result ? { jpeg: result.jpeg, histogram: histogram(result.jpeg) } : null),
+        result => parentPort.postMessage(result),
         () => parentPort.postMessage(null),
     );
 `;
 
+/** A `v2_eufysecurity` picture rebuilt at the size detectV2Picture found. */
+export interface V2Picture {
+    /** the rebuilt picture, with the client's replacement header of quality 85 */
+    jpeg: Buffer;
+    width: number;
+    height: number;
+    /** chroma subsampling, such as `4:2:0` */
+    subsampling: string;
+    /** whether even the best size left the colours garbled, as the client judges it */
+    lowConfidence: boolean;
+    /** size the client's own detection found, before the width check */
+    detectedWidth: number;
+    detectedHeight: number;
+    /** count of each value 0..255 over the R, G and B channels, for contrastQuality */
+    histogram: number[];
+}
+
 /**
- * Rebuilds a picture found by isFixedSizeV2Picture at its real size, with the size detection the
- * client applies to pictures it downloads from the cloud. The detection decodes the picture at up to
- * a hundred sizes and takes seconds, so it runs in a worker: streams and events go on meanwhile.
+ * Finds the real size of a `v2_eufysecurity` picture, or of one the client rebuilt at another size,
+ * with the client's size detection and a check of the width it found (see DETECT_WORKER). The
+ * detection decodes the picture at up to a hundred sizes and takes seconds, so it runs in a worker:
+ * streams and events go on meanwhile.
+ *
+ * @param data picture data with the plain JPEG scan of a `v2_eufysecurity` picture
+ * @returns the rebuilt picture, or `undefined` if the size could not be detected
+ */
+export const detectV2Picture = function (data: Buffer): Promise<V2Picture | undefined> {
+    return new Promise(resolve => {
+        const worker = new Worker(DETECT_WORKER, { eval: true, workerData: { decoder: V2_DECODER, data } });
+        // A running detection must not keep the adapter from stopping.
+        worker.unref();
+        worker.once('message', (result: (Omit<V2Picture, 'jpeg'> & { jpeg: Uint8Array }) | null) =>
+            resolve(result ? { ...result, jpeg: Buffer.from(result.jpeg) } : undefined),
+        );
+        worker.once('error', () => resolve(undefined));
+        worker.once('exit', () => resolve(undefined));
+    });
+};
+
+/**
+ * Rebuilds a picture found by isFixedSizeV2Picture at its real size, with detectV2Picture.
  *
  * The client's replacement header carries the standard tables of quality 85, while the real ones are
  * in the encrypted part. A P2P picture of a Video Doorbell (T8210) came out with its values squeezed
@@ -303,15 +396,7 @@ require(workerData.decoder)
  * @param data picture data the client rebuilt at 288x176
  * @returns the rebuilt picture, or `undefined` if the size could not be detected
  */
-export const redecodeV2Picture = function (data: Buffer): Promise<Buffer | undefined> {
-    return new Promise(resolve => {
-        const worker = new Worker(REDECODE_WORKER, { eval: true, workerData: { decoder: V2_DECODER, data } });
-        // A running detection must not keep the adapter from stopping.
-        worker.unref();
-        worker.once('message', (result: { jpeg: Uint8Array; histogram: number[] } | null) =>
-            resolve(result ? withQuality(Buffer.from(result.jpeg), contrastQuality(result.histogram)) : undefined),
-        );
-        worker.once('error', () => resolve(undefined));
-        worker.once('exit', () => resolve(undefined));
-    });
+export const redecodeV2Picture = async function (data: Buffer): Promise<Buffer | undefined> {
+    const picture = await detectV2Picture(data);
+    return picture ? withQuality(picture.jpeg, contrastQuality(picture.histogram)) : undefined;
 };

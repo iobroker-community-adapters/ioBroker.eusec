@@ -223,17 +223,23 @@ const v2Decoder = require(
  * @param width width of the picture
  * @param height height of the picture
  * @param quality quality the picture is encoded with
+ * @param stacked whether a black bar splits the picture into two views, one above the other, like
+ *   the picture of a dual camera such as the Video Doorbell E340 (#212)
  */
 export const buildV2Picture = function (
     width: number,
     height: number,
     quality = 85,
+    stacked = false,
 ): { blob: Buffer; rebuiltAt288x176: Buffer } {
     const pixels = Buffer.alloc(width * height * 4);
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
             const edge = y > height / 2 && x > width / 3 && x < width / 2 ? 60 : 0;
-            const value = 128 + 50 * Math.sin(x / 29 + y / 53) + 40 * Math.cos(y / 17 - (x * x) / 9000) + edge;
+            const bar = stacked && y > height * 0.45 && y < height * 0.55;
+            const value = bar
+                ? 0
+                : 128 + 50 * Math.sin(x / 29 + y / 53) + 40 * Math.cos(y / 17 - (x * x) / 9000) + edge;
             pixels.fill(Math.max(0, Math.min(255, Math.round(value))), (y * width + x) * 4, (y * width + x) * 4 + 3);
             pixels[(y * width + x) * 4 + 3] = 255;
         }
@@ -306,6 +312,28 @@ describe('picture => redecodeV2Picture', function () {
         expect(rebuilt).to.be.instanceOf(Buffer);
         expect(jpegGeometry(rebuilt!).slice(0, 2)).to.deep.equal([400, 304]);
         expect(rebuilt!.subarray(-2).toString('hex'), 'a complete JPEG').to.equal('ffd9');
+    });
+
+    it('should rebuild the stacked picture of a dual camera at its real size (#212)', async () => {
+        // The client's size detection settles on 816x672: it only tries widths near a standard size.
+        const rebuilt = await redecodeV2Picture(buildV2Picture(640, 864, 85, true).rebuiltAt288x176);
+        expect(jpegGeometry(rebuilt!).slice(0, 2)).to.deep.equal([640, 864]);
+    });
+
+    it('should rebuild a portrait picture at its real size', async () => {
+        // The client's size detection settles on 1440x640, twice the width and half the height.
+        const rebuilt = await redecodeV2Picture(buildV2Picture(720, 1280).rebuiltAt288x176);
+        expect(jpegGeometry(rebuilt!).slice(0, 2)).to.deep.equal([720, 1280]);
+    });
+
+    it('should keep the size of a picture the client already detects', async () => {
+        for (const [width, height] of [
+            [256, 144],
+            [1280, 720],
+        ]) {
+            const rebuilt = await redecodeV2Picture(buildV2Picture(width, height).rebuiltAt288x176);
+            expect(jpegGeometry(rebuilt!).slice(0, 2), `${width}x${height}`).to.deep.equal([width, height]);
+        }
     });
 
     it('should return undefined for data without a plain JPEG scan', async () => {

@@ -64,6 +64,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 	### **WORK IN PROGRESS**
 -->
 ### **WORK IN PROGRESS**
+- (typhosj) The event picture of a dual camera such as the Video Doorbell E340, which shows both views one above the other, is no longer cut into stripes of shifted blocks. Portrait pictures had the same problem. Finding the size of an event picture from the cloud no longer holds up the adapter for seconds (#212)
 - (typhosj) Event clips: after a detection, the adapter can record a few seconds of the livestream as an MP4 file and write its path into the new state clip_path, for example to send the clip with the telegram adapter. The new state record_clip starts a clip on request. Configured in the new tab "Event clips" (requested in the forum)
 - (typhosj) Event clips: cameras on a HomeBase 3 get the HomeBase's own recording of the event instead of a clip from the livestream, complete from the start (requested in the forum)
 - (typhosj) The settings that hold serial numbers (battery devices that stay connected, excluded devices, devices with a compatibility stream, devices that record clips) now offer the devices of the account to pick from, with name and model, instead of serial numbers typed by hand. The list needs the instance to be running

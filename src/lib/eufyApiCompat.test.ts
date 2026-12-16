@@ -854,6 +854,40 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         });
     });
 
+    describe('cloud event pictures', function () {
+        // The size detection decodes the picture at up to a hundred sizes.
+        this.timeout(30000);
+        // The library's decoder of cloud pictures, which calls the size detection through its module.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const utils = require(path.join(path.dirname(require.resolve('eufy-security-client')), 'http', 'utils.js')) as {
+            decodeImageAsync: (p2pDid: string, data: Buffer) => Promise<Buffer>;
+        };
+        const widthMessages = (): string[] => messages.filter(message => message.includes('size of an event picture'));
+
+        it('should rebuild the stacked picture of a dual camera at its real size (#212)', async () => {
+            const jpeg = await utils.decodeImageAsync('DID', buildV2Picture(640, 864, 85, true).blob);
+            expect(jpegGeometry(jpeg).slice(0, 2)).to.deep.equal([640, 864]);
+            expect(widthMessages()).to.have.length(1);
+            expect(widthMessages()[0]).to.include('816x672').and.to.include('640x864');
+        });
+
+        it('should keep the size of a picture the library detects, without a message', async () => {
+            const jpeg = await utils.decodeImageAsync('DID', buildV2Picture(400, 304).blob);
+            expect(jpegGeometry(jpeg).slice(0, 2)).to.deep.equal([400, 304]);
+            expect(widthMessages()).to.have.length(1);
+        });
+
+        it('should leave a picture without a plain scan to the library', async () => {
+            const blob = Buffer.from('v2_eufysecurity:T8214P0000000000:0123456789:garbage', 'latin1');
+            expect(await utils.decodeImageAsync('DID', blob)).to.equal(blob);
+        });
+
+        it('should say only once that it corrected the size', async () => {
+            await utils.decodeImageAsync('DID', buildV2Picture(720, 1280).blob);
+            expect(widthMessages()).to.have.length(1);
+        });
+    });
+
     describe('HomeBase 3 download', () => {
         const stationSerial = 'T8030P0000000000';
         const recording = '/zx/hdd_data1/Camera04/202612/20261210082247/20261210082247.zxvideo';

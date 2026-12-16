@@ -19,6 +19,7 @@
  * 10. P2P send queue: a command that aged out stops the queue, so no later command is sent - same.
  * 11. Empty station list: the cloud can answer a stored login with empty lists instead of an error - same.
  * 12. HomeBase 3 download: the library sends a request the station refuses (-104) - same.
+ * 13. Event picture size: the library's size detection misses the width of stacked and portrait pictures - same.
  *
  * ## 1. Success code
  *
@@ -249,6 +250,20 @@
  *
  * Remove this shim once the library downloads from a HomeBase 3 itself; development has ended, so
  * most likely never.
+ *
+ * ## 13. Event picture size
+ *
+ * The library finds the size of a `v2_eufysecurity` picture (see 9.) by trial decoding with
+ * `decodeV2ImageAuto()`: it tries a list of standard sizes, then widths within 25 % of the best
+ * one. The picture of a Video Doorbell E340 (T8214) shows its two cameras one above the other,
+ * 640x864; the detection settled on 720x768, which turns it into horizontal stripes of shifted
+ * blocks (#212). Portrait pictures fail the same way. The shim runs the detection in a worker, where
+ * `detectV2Picture()` checks the width against half to twice the detected one; that also keeps the
+ * seconds of trial decoding off the adapter's main thread. Shim 9 uses the same function for P2P
+ * pictures.
+ *
+ * Remove this shim once the library finds the width of such pictures itself; development has ended,
+ * so most likely never.
  */
 
 import {
@@ -275,7 +290,7 @@ import type {
     StationListResponse,
 } from 'eufy-security-client';
 
-import { isFixedSizeV2Picture, redecodeV2Picture } from './picture';
+import { V2_DECODER, detectV2Picture, isFixedSizeV2Picture, redecodeV2Picture } from './picture';
 
 /** Client options the adapter always passes to EufySecurity.initialize() - see section 4 above. */
 export const eufyClientOptions: Pick<EufySecurityConfig, 'enableEmbeddedPKCS1Support'> = {
@@ -801,5 +816,26 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
             { command: { name: CommandName.DeviceStartDownload, value: { path } } },
         );
         return Promise.resolve();
+    };
+
+    // 13. Find the size of a cloud event picture in a worker, with the width check.
+    // The library calls the detection through the decoder's module object, so replacing it there takes effect.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const v2Decoder = require(V2_DECODER) as { decodeV2ImageAuto: (data: Buffer) => Promise<object | null> };
+    let reportedPictureSize = false;
+
+    v2Decoder.decodeV2ImageAuto = async function (data: Buffer): Promise<object | null> {
+        const picture = await detectV2Picture(data);
+        if (!picture) {
+            return null;
+        }
+        const { jpeg, width, height, subsampling, lowConfidence, detectedWidth, detectedHeight } = picture;
+        if (width !== detectedWidth && !reportedPictureSize) {
+            reportedPictureSize = true;
+            log(
+                `The library detected the size of an event picture as ${detectedWidth}x${detectedHeight}, which shears it into stripes. The adapter rebuilds it at ${width}x${height}.`,
+            );
+        }
+        return { jpeg, width, height, subsampling, lowConfidence };
     };
 };
