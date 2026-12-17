@@ -21,6 +21,7 @@
  * 12. HomeBase 3 download: the library sends a request the station refuses (-104) - same.
  * 13. Event picture size: the library's size detection misses the width of stacked and portrait pictures - same.
  * 14. RTSP livestream status: a station reports it for a channel without device, logged as an error each time - same.
+ * 15. HomeBase chime: a doorbell that is its own station gets chime states that it refuses or ignores - same.
  *
  * ## 1. Success code
  *
@@ -277,6 +278,19 @@
  *
  * Remove this shim once the library ignores the status of a channel without device; development has
  * ended, so most likely never.
+ *
+ * ## 15. HomeBase chime of a doorbell that is its own station
+ *
+ * The library gives every battery doorbell the states `chimeHomebase`, `chimeHomebaseRingtoneType`
+ * and `chimeHomebaseRingtoneVolume`, reads them from the doorbell's params and sends them to its
+ * station. A doorbell that is its own station, such as a Video Doorbell E340 (T8214) linked to a
+ * HomeBase 3, gets them sent to itself: it refuses ringtone and volume (-1), accepts the switch
+ * without effect, and the values never follow what the eufy app sets on the HomeBase (#211). The
+ * command the app sends to the HomeBase is unknown, so the shim drops the three states for such a
+ * doorbell. A doorbell behind a HomeBase keeps them.
+ *
+ * Remove this shim once the HomeBase chime of such a doorbell can be set; that needs the app's
+ * command to the HomeBase 3.
  */
 
 import {
@@ -326,6 +340,13 @@ const DEVICE_TYPE_SUBSTITUTES: Readonly<Record<number, DeviceTypeSubstitute>> = 
 const PROPERTIES_WITHOUT_PARAM: ReadonlyMap<unknown, readonly string[]> = new Map([
     ['T814X', [PropertyName.DeviceDualCamWatchViewMode, PropertyName.DeviceEnabled]], // eufyCam C37, #198
 ]);
+
+/** The HomeBase chime settings the library gives every battery doorbell - see section 15 above. */
+const HOMEBASE_CHIME_PROPERTIES: readonly string[] = [
+    PropertyName.DeviceChimeHomebase,
+    PropertyName.DeviceChimeHomebaseRingtoneType,
+    PropertyName.DeviceChimeHomebaseRingtoneVolume,
+];
 
 /** An entry of a device or station list whose type was replaced, with the type it had before. */
 export interface SubstitutedEntry {
@@ -687,10 +708,16 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
 
     Device.prototype.getPropertiesMetadata = function (hidden?: boolean): IndexedProperty {
         const metadata = originalGetPropertiesMetadata.call(this, hidden);
-        const model: unknown = (this.getRawDevice() as DeviceListResponse | undefined)?.device_model;
+        const raw = this.getRawDevice() as DeviceListResponse | undefined;
         // The library returns a fresh object on every call, so deleting from it is safe.
-        for (const name of PROPERTIES_WITHOUT_PARAM.get(model) ?? []) {
+        for (const name of PROPERTIES_WITHOUT_PARAM.get(raw?.device_model) ?? []) {
             delete metadata[name];
+        }
+        // 15. A doorbell that is its own station has no HomeBase chime to set.
+        if (raw?.device_sn && raw.device_sn === raw.station_sn) {
+            for (const name of HOMEBASE_CHIME_PROPERTIES) {
+                delete metadata[name];
+            }
         }
         return metadata;
     };

@@ -415,6 +415,45 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         });
     });
 
+    describe('HomeBase chime of a doorbell that is its own station (#211)', () => {
+        // Same stand-in as above: the metadata only reads the raw device.
+        const doorbell = (rawDevice: unknown): Device =>
+            Object.assign(Object.create(Device.prototype) as object, {
+                rawDevice: { device_type: DeviceType.BATTERY_DOORBELL_PLUS_E340, ...(rawDevice as object) },
+            }) as unknown as Device;
+        const chime = [
+            PropertyName.DeviceChimeHomebase,
+            PropertyName.DeviceChimeHomebaseRingtoneType,
+            PropertyName.DeviceChimeHomebaseRingtoneVolume,
+        ];
+
+        it('should drop the chime states from a doorbell that is its own station', () => {
+            const e340 = doorbell({ device_sn: 'T8214P0000000000', station_sn: 'T8214P0000000000' });
+            for (const name of chime) {
+                expect(e340.hasProperty(name), name).to.equal(false);
+                expect(e340.hasProperty(name, true), `${name} hidden`).to.equal(false);
+            }
+            expect(e340.hasProperty(PropertyName.DeviceRinging), 'other doorbell properties').to.equal(true);
+        });
+
+        it('should keep them for a doorbell behind a HomeBase', () => {
+            const e340 = doorbell({ device_sn: 'T8214P0000000000', station_sn: 'T8010P0000000000' });
+            for (const name of chime) {
+                expect(e340.hasProperty(name), name).to.equal(true);
+            }
+        });
+
+        // The library itself needs device_sn; an empty one must not count as a match.
+        it('should keep them when the serials are empty', () => {
+            for (const raw of [
+                { device_sn: '', station_sn: '' },
+                { device_sn: '', station_sn: 'T8214P0000000000' },
+            ]) {
+                expect(doorbell(raw).hasProperty(PropertyName.DeviceChimeHomebase), JSON.stringify(raw)).to.equal(true);
+            }
+        });
+    });
+
     describe('excluded devices', () => {
         const serials = (list: { device_sn?: string; station_sn: string }[]): string[] =>
             list.map(entry => entry.device_sn ?? entry.station_sn);
