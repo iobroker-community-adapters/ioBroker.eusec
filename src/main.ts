@@ -99,6 +99,7 @@ import { createVideoFilter, streamToGo2rtc } from './lib/video';
 import { OnDemandStreams, startUntilDelivered } from './lib/ondemand';
 import { RecordingDownloader, detectionClipSource, recordingPathOf } from './lib/recording';
 import { ClipRecorder, fetchStreamCounts, isClipTrigger, normalizeClipConfig, type ClipConfig } from './lib/clip';
+import { canGetClip, livestreamBusyWith } from './lib/clipDevices';
 import {
     buildSerialOptions,
     DEVICE_CHOICES_COMMAND,
@@ -618,16 +619,14 @@ export class euSec extends Adapter {
                             // another device of the station, whoever watches it.
                             const device = await this.eufy.getDevice(serial);
                             const station = await this.eufy.getStation(device.getStationSerial());
-                            for (const other of await this.eufy.getDevicesFromStation(station.getSerial())) {
-                                if (
-                                    other.getSerial() !== serial &&
-                                    other.hasCommand(CommandName.DeviceStartLivestream) &&
-                                    station.isLiveStreaming(other)
-                                ) {
-                                    return other.getSerial();
-                                }
-                            }
-                            return undefined;
+                            return livestreamBusyWith(
+                                serial,
+                                (await this.eufy.getDevicesFromStation(station.getSerial())).map(other => ({
+                                    serial: other.getSerial(),
+                                    hasLivestream: other.hasCommand(CommandName.DeviceStartLivestream),
+                                    streaming: station.isLiveStreaming(other),
+                                })),
+                            );
                         },
                         isStreaming: async serial => {
                             const device = await this.eufy.getDevice(serial);
@@ -1908,20 +1907,18 @@ export class euSec extends Adapter {
     }
 
     /**
-     * Whether a device can get clips: from its livestream, or as a camera on a HomeBase 3 the
-     * HomeBase's recording, also without a livestream. A device type the library does not know counts
-     * as a camera there, like the T8B00 of forum topic 85382 #109; pushes name recordings of cameras only.
+     * Whether a device can get clips, see canGetClip() in clipDevices.ts.
      *
      * @param device The device
      * @returns True when clip_path and the clip settings apply to it
      */
     private async canGetClip(device: Device): Promise<boolean> {
-        if (device.hasCommand(CommandName.DeviceStartLivestream)) {
-            return true;
-        }
-        return (
-            (device.isCamera() || device instanceof UnknownDevice) &&
-            detectionClipSource(await this.stationType(device.getStationSerial()), false) === 'recording'
+        return canGetClip(
+            {
+                hasLivestream: device.hasCommand(CommandName.DeviceStartLivestream),
+                camera: device.isCamera() || device instanceof UnknownDevice,
+            },
+            await this.stationType(device.getStationSerial()),
         );
     }
 
