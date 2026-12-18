@@ -421,7 +421,7 @@ describe('recording => RecordingDownloader', () => {
         async () => {
             const h = await createHarness(20);
             h.downloader.schedule('CAM', PATH);
-            await request(h, 1);
+            await request(h);
             expect((await fs.stat(path.join(h.dir, 'CAM'))).mode & 0o777).to.equal(0o700);
         },
     );
