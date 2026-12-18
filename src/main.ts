@@ -1038,7 +1038,11 @@ export class euSec extends Adapter {
         if (typeof obj === 'object' && obj.command === DEVICE_CHOICES_COMMAND) {
             const request = parseDeviceChoiceRequest(obj.message);
             const result = request
-                ? buildSerialOptions(await this.collectDeviceChoices(request.kind), this.config[request.field])
+                ? buildSerialOptions(
+                      await this.collectDeviceChoices(request.kind),
+                      this.config[request.field],
+                      this.config.excludedDevices,
+                  )
                 : [];
             if (obj.callback) {
                 this.sendTo(obj.from, obj.command, result, obj.callback);

@@ -1,5 +1,7 @@
 import { expect } from 'chai';
 import { EufySecurity } from 'eufy-security-client';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { buildSerialOptions, deviceListsLoaded, parseDeviceChoiceRequest } from './deviceChoices';
 
@@ -43,32 +45,55 @@ describe('deviceChoices => buildSerialOptions', () => {
     const garden = { serial: 'T8134P202340790E', name: 'Garden', model: 'T8134' };
 
     it('should label every device with name, model and serial, sorted by name', () => {
-        expect(buildSerialOptions([garden, door], [])).to.deep.equal([
+        expect(buildSerialOptions([garden, door], [], [])).to.deep.equal([
             { label: 'Front door (T84A1, T84A1P1025022A63)', value: 'T84A1P1025022A63', noTranslation: true },
             { label: 'Garden (T8134, T8134P202340790E)', value: 'T8134P202340790E', noTranslation: true },
         ]);
     });
 
     it('should list a device once even when it is both a station and a device', () => {
-        expect(buildSerialOptions([door, { ...door }], [])).to.have.length(1);
+        expect(buildSerialOptions([door, { ...door }], [], [])).to.have.length(1);
     });
 
     it('should keep a saved serial the adapter does not know, so it can still be removed', () => {
-        expect(buildSerialOptions([door], ['t8010p0000000001', 'T84A1P1025022A63'])).to.deep.equal([
-            { label: 'Front door (T84A1, T84A1P1025022A63)', value: 'T84A1P1025022A63', noTranslation: true },
-            { label: 'T8010P0000000001 (not connected)', value: 'T8010P0000000001', noTranslation: true },
-        ]);
+        const options = buildSerialOptions([door], ['t8010p0000000001', 'T84A1P1025022A63'], []);
+        expect(options.map(option => option.value)).to.deep.equal(['T84A1P1025022A63', 'T8010P0000000001']);
+        expect(options[1].label).to.include({ en: 'T8010P0000000001 (not connected)' });
+    });
+
+    it('should mark the saved serials in every admin language, not in English only', () => {
+        const languages = Object.keys(
+            JSON.parse(readFileSync(join(__dirname, '..', '..', 'io-package.json'), 'utf-8')).common.titleLang,
+        );
+        for (const excluded of [[], ['T8010P0000000001']]) {
+            const [{ label }] = buildSerialOptions([], ['T8010P0000000001'], excluded);
+            expect(label, JSON.stringify(excluded)).to.be.an('object').with.all.keys(languages);
+            for (const text of Object.values(label)) {
+                expect(text).to.match(/^T8010P0000000001 \(.+\)$/);
+            }
+        }
+    });
+
+    it('should mark a saved serial that is excluded as excluded, since the adapter never sees it', () => {
+        // The library never gets an excluded device, so "not connected" was wrong for all of them.
+        const label = (saved: unknown, excluded: unknown): unknown => buildSerialOptions([], saved, excluded)[0]?.label;
+        expect(label(['T1'], ['t1'])).to.include({ en: 'T1 (excluded)', de: 'T1 (ausgeschlossen)' });
+        expect(label('T1', 'T2, T1')).to.include({ en: 'T1 (excluded)' });
+        expect(label(['T1'], ['T2'])).to.include({ en: 'T1 (not connected)', de: 'T1 (nicht verbunden)' });
+        for (const excluded of [undefined, null, 42, {}, [null, 7, '']]) {
+            expect(label(['T1'], excluded), JSON.stringify(excluded)).to.include({ en: 'T1 (not connected)' });
+        }
     });
 
     it('should accept a saved comma separated string and ignore invalid saved values', () => {
-        expect(buildSerialOptions([], 'A1, ,B2').map(option => option.value)).to.deep.equal(['A1', 'B2']);
+        expect(buildSerialOptions([], 'A1, ,B2', []).map(option => option.value)).to.deep.equal(['A1', 'B2']);
         for (const saved of [undefined, null, 42, {}, [null, 7, '']]) {
-            expect(buildSerialOptions([], saved)).to.deep.equal([]);
+            expect(buildSerialOptions([], saved, saved)).to.deep.equal([]);
         }
     });
 
     it('should fall back to the serial when a device has no name or model', () => {
-        expect(buildSerialOptions([{ serial: 'X1', name: '', model: '' }], [])).to.deep.equal([
+        expect(buildSerialOptions([{ serial: 'X1', name: '', model: '' }], [], [])).to.deep.equal([
             { label: 'X1', value: 'X1', noTranslation: true },
         ]);
     });

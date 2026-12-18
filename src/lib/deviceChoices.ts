@@ -29,11 +29,42 @@ export interface DeviceChoice {
 
 /** One entry of a `selectSendTo` list. */
 export interface SerialOption {
-    label: string;
+    /** A text admin shows as it is, or one per language */
+    label: string | ioBroker.Translated;
     value: string;
     /** Shown as it is: device names and serial numbers are not translation keys. */
     noTranslation: true;
 }
+
+/** Why a saved serial number has no device in the list. */
+const STATUS = {
+    notConnected: {
+        en: 'not connected',
+        de: 'nicht verbunden',
+        ru: 'не подключено',
+        pt: 'não conectado',
+        nl: 'niet verbonden',
+        fr: 'non connecté',
+        it: 'non connesso',
+        es: 'no conectado',
+        pl: 'niepołączone',
+        uk: 'не підключено',
+        'zh-cn': '未连接',
+    },
+    excluded: {
+        en: 'excluded',
+        de: 'ausgeschlossen',
+        ru: 'исключено',
+        pt: 'excluído',
+        nl: 'uitgesloten',
+        fr: 'exclu',
+        it: 'escluso',
+        es: 'excluido',
+        pl: 'wykluczone',
+        uk: 'виключено',
+        'zh-cn': '已排除',
+    },
+} as const satisfies Record<string, ioBroker.Translated>;
 
 /**
  * Whether the library has its device and station lists, so asking for them answers at once.
@@ -72,12 +103,15 @@ export const parseDeviceChoiceRequest = (
  * Builds the list admin shows: every known device once, sorted by name, then the saved serial
  * numbers the adapter does not know (an excluded device, a device that is gone). Those stay in the
  * list so they can be removed; without them admin would show them but not let them be unticked.
+ * The library never sees an excluded device, so such a serial is marked as excluded, any other
+ * one as not connected, in the language admin shows.
  *
  * @param choices The devices or stations the field offers
  * @param saved The saved value of the setting
+ * @param excluded The saved value of `excludedDevices`
  * @returns The `{ label, value }` pairs `selectSendTo` expects
  */
-export const buildSerialOptions = (choices: DeviceChoice[], saved: unknown): SerialOption[] => {
+export const buildSerialOptions = (choices: DeviceChoice[], saved: unknown, excluded: unknown): SerialOption[] => {
     const known = new Map<string, DeviceChoice>();
     for (const choice of choices) {
         if (!known.has(choice.serial)) {
@@ -91,14 +125,15 @@ export const buildSerialOptions = (choices: DeviceChoice[], saved: unknown): Ser
             value: serial,
             noTranslation: true,
         }));
+    const excludedSerials = new Set(parseSerialList(excluded));
     for (const serial of parseSerialList(saved)) {
         if (!known.has(serial)) {
-            options.push({
-                // English only: admin texts are either English or translated into all languages
-                label: `${serial} (not connected)`,
-                value: serial,
-                noTranslation: true,
-            });
+            const status = excludedSerials.has(serial) ? STATUS.excluded : STATUS.notConnected;
+            const label: Record<string, string> = {};
+            for (const [language, text] of Object.entries(status)) {
+                label[language] = `${serial} (${text})`;
+            }
+            options.push({ label: label as ioBroker.Translated, value: serial, noTranslation: true });
         }
     }
     return options;
