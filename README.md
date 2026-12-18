@@ -63,7 +63,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 3.7.0 (2026-12-18)
 - (typhosj) The event picture of a dual camera such as the Video Doorbell E340, which shows both views one above the other, is no longer cut into stripes of shifted blocks. Portrait pictures had the same problem. Finding the size of an event picture from the cloud no longer holds up the adapter for seconds. These size checks now run one picture at a time with a time limit, so a HomeBase 3 that sends the pictures of all cameras again after an event no longer keeps every processor core busy (#212)
 - (typhosj) A station that reports the livestream status of a channel without device, as a HomeBase 2 did after every doorbell event, no longer fills the log with "Station stop rtsp livestream error" (#212)
 - (typhosj) A battery doorbell that is its own station, such as a Video Doorbell E340 linked to a HomeBase 3, no longer gets the states chime_homebase, chime_homebase_ringtone_type and chime_homebase_ringtone_volume. The doorbell refused or ignored them, and they never showed the settings of the HomeBase; set the HomeBase chime in the eufy app (#211)
@@ -96,10 +96,6 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 ### 3.6.3 (2026-10-29)
 - (typhosj) Switching quickly between on-demand cameras of the same station now also works between cameras with different video codecs, e.g. from a SoloCam S340 (H.265) to an Indoor Cam (H.264). The new camera was started right after the old one was stopped, and its livestream began with the last data of the old camera and kept its codec - nothing could be played, and the station stayed blocked for up to five minutes. The next livestream of a station now starts two seconds after a stop at the earliest (reported in the forum)
 - (typhosj) The start no longer logs the error "Check push token - Response code not ok" for an account that has been migrated to the new eufy backend. That rejection is expected and push works over the new backend, so it is now logged once as info. A warning is logged instead when push could not be established on either backend
-
-### 3.6.2 (2026-10-26)
-- (typhosj) Switching quickly between on-demand cameras of the same station works now. A camera opened within ten seconds after another camera of the station was closed did not start, and the station stayed blocked for up to five minutes. The livestream of the closed camera, or one started through start_stream that nobody watches, is now stopped right away before the next livestream of the station starts, also one for start_stream or a talkback (reported in the forum)
-- (typhosj) A talkback now keeps the other cameras of its station from starting, like a watched livestream does. Opening another camera of the station ended the talkback before.
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 
