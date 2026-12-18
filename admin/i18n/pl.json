@@ -301,7 +301,7 @@
     "Clips kept per device": "Liczba klipów przechowywanych na urządzenie",
     "Between 1 and 100": "Od 1 do 100",
     "Serve the player over https": "Udostępniaj odtwarzacz przez https",
-    "httpsHelp": "Dla wizualizacji otwieranej przez https, która blokuje odtwarzacz przez zwykłe http. go2rtc udostępnia wtedy odtwarzacz także przez https na osobnym porcie, z wybranymi tutaj certyfikatami z ustawień systemowych, a stany livestream wskazują tam; zwykłe http na porcie API pozostaje dostępne. Nazwa hosta w adresach URL musi pasować do certyfikatu, a certyfikat samopodpisany trzeba raz zaakceptować na każdym urządzeniu, otwierając adres URL odtwarzacza w jego przeglądarce.",
+    "httpsHelp": "Dla wizualizacji otwieranej przez https, która blokuje odtwarzacz przez zwykłe http. go2rtc udostępnia wtedy odtwarzacz także przez https na osobnym porcie, z wybranymi tutaj certyfikatami z ustawień systemowych, a stany livestream wskazują tam; zwykłe http na porcie API pozostaje dostępne. Nazwa hosta w adresach URL musi pasować do certyfikatu, a certyfikat samopodpisany trzeba raz zaakceptować na każdym urządzeniu, otwierając adres URL odtwarzacza w jego przeglądarce. https tylko szyfruje połączenie: API i odtwarzacz go2rtc nie mają logowania, więc ich porty nigdy nie mogą być dostępne z internetu, np. przez przekierowanie portów.",
     "HTTPS port": "Port HTTPS",
     "Between 1 and 65535 and different from the other go2rtc ports": "Od 1 do 65535 i inny niż pozostałe porty go2rtc",
     "Public certificate": "Certyfikat publiczny",
