@@ -5,7 +5,15 @@ import type { Readable } from 'node:stream';
 
 import { DeviceType, VideoCodec } from 'eufy-security-client';
 
-import { clipFileName, defaultSpawn, isSafeSerial, pruneClips, runFfmpeg, type ClipProcess } from './clip';
+import {
+    CLIP_FOLDER_MODE,
+    clipFileName,
+    defaultSpawn,
+    isSafeSerial,
+    pruneClips,
+    runFfmpeg,
+    type ClipProcess,
+} from './clip';
 
 /**
  * HomeBase 3 recordings: after a detection push, the station's own recording of the event is
@@ -450,7 +458,7 @@ export class RecordingDownloader {
             if (this.closed) {
                 throw new Error('the adapter is stopping');
             }
-            await fs.mkdir(folder, { recursive: true });
+            await fs.mkdir(folder, { recursive: true, mode: CLIP_FOLDER_MODE });
             const transfer = await this.transfer(station, device, filePath, raw);
             if (transfer.code !== 0) {
                 if (transfer.code === MISSING_CODE) {

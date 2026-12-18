@@ -416,6 +416,16 @@ describe('recording => RecordingDownloader', () => {
         expect(h.logs.warn).to.deep.equal([]);
     });
 
+    (process.platform === 'win32' ? it.skip : it)(
+        'should create the camera folder for the owner only, like the clip recorder',
+        async () => {
+            const h = await createHarness(20);
+            h.downloader.schedule('CAM', PATH);
+            await request(h, 1);
+            expect((await fs.stat(path.join(h.dir, 'CAM'))).mode & 0o777).to.equal(0o700);
+        },
+    );
+
     it('should mux H.265 without audio when the recording has none', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
