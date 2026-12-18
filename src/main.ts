@@ -113,6 +113,7 @@ import { canGetClip, livestreamBusyWith } from './lib/clipDevices';
 import {
     buildSerialOptions,
     DEVICE_CHOICES_COMMAND,
+    deviceListsLoaded,
     parseDeviceChoiceRequest,
     type DeviceChoice,
     type DeviceChoiceKind,
@@ -1056,10 +1057,10 @@ export class euSec extends Adapter {
      * Collects the devices and stations admin offers for a list of serial numbers.
      *
      * @param kind Devices with a livestream, devices that can get clips, stations, or both devices and stations
-     * @returns The choices, empty while the adapter is not connected to eufy
+     * @returns The choices, empty until the adapter has the device lists from the eufy cloud
      */
     private async collectDeviceChoices(kind: DeviceChoiceKind): Promise<DeviceChoice[]> {
-        if (!this.eufy) {
+        if (!deviceListsLoaded(this.eufy)) {
             return [];
         }
         const choices: DeviceChoice[] = [];

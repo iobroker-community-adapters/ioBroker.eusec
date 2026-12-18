@@ -36,6 +36,22 @@ export interface SerialOption {
 }
 
 /**
+ * Whether the library has its device and station lists, so asking for them answers at once.
+ * `getDevices()` and `getStations()` wait for the promises `devicesLoaded` and `stationsLoaded`,
+ * which the library sets while a list is loading and clears once it is in. Before the first cloud
+ * list (captcha or 2FA pending, cloud unreachable, a failed refresh after the login) they wait
+ * forever, and admin's lists would spin until the page is closed. `isConnected()` does not tell:
+ * it turns true before the first list arrives.
+ *
+ * @param eufy The library client, undefined without login data
+ * @returns True when both lists can be read without waiting
+ */
+export const deviceListsLoaded = (eufy: unknown): boolean => {
+    const client = eufy as { devicesLoaded?: unknown; stationsLoaded?: unknown } | null | undefined;
+    return !!client && client.devicesLoaded === undefined && client.stationsLoaded === undefined;
+};
+
+/**
  * Reads the message admin sends with the command. Only the four lists are answered, so the command
  * cannot be used to read any other setting.
  *

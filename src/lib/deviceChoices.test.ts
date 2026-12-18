@@ -1,6 +1,42 @@
 import { expect } from 'chai';
+import { EufySecurity } from 'eufy-security-client';
 
-import { buildSerialOptions, parseDeviceChoiceRequest } from './deviceChoices';
+import { buildSerialOptions, deviceListsLoaded, parseDeviceChoiceRequest } from './deviceChoices';
+
+describe('deviceChoices => deviceListsLoaded', () => {
+    // The library's constructor is private; initialize() would log in to the cloud.
+    const newClient = (): EufySecurity =>
+        new (EufySecurity as unknown as new (config: unknown) => EufySecurity)({ country: 'DE' });
+
+    it('should report a client before its first cloud list as not loaded', async () => {
+        // getDevices() of such a client waits until the cloud list arrives, so admin's lists spun
+        // forever while a captcha or 2FA code was pending or the cloud was unreachable.
+        const client = newClient();
+        expect(deviceListsLoaded(client)).to.equal(false);
+        let answered = false;
+        void client.getDevices().then(() => (answered = true));
+        await new Promise(resolve => setImmediate(resolve));
+        expect(answered).to.equal(false);
+    });
+
+    it('should report the client loaded once the library cleared both promises', async () => {
+        const client = newClient();
+        // what handleHubs() and handleDevices() do once the lists are in
+        Object.assign(client, { stationsLoaded: undefined });
+        expect(deviceListsLoaded(client), 'stations only').to.equal(false);
+        Object.assign(client, { devicesLoaded: undefined });
+        expect(deviceListsLoaded(client)).to.equal(true);
+        expect(await client.getDevices()).to.deep.equal([]);
+        expect(await client.getStations()).to.deep.equal([]);
+    });
+
+    it('should report no client and a list still loading as not loaded', () => {
+        for (const client of [undefined, null, { devicesLoaded: Promise.resolve() }, { stationsLoaded: 1 }]) {
+            expect(deviceListsLoaded(client), JSON.stringify(client)).to.equal(false);
+        }
+        expect(deviceListsLoaded({})).to.equal(true);
+    });
+});
 
 describe('deviceChoices => buildSerialOptions', () => {
     const door = { serial: 'T84A1P1025022A63', name: 'Front door', model: 'T84A1' };
