@@ -7,7 +7,9 @@ import {
     go2rtcStreamName,
     httpsPortProblem,
     pickHostAddress,
+    rememberRefusedClient,
     streamToGo2rtcFailed,
+    TLS_REFUSED_CLIENTS_MAX,
     tlsHandshakeClient,
 } from './go2rtc';
 
@@ -114,6 +116,37 @@ describe('go2rtc => tlsHandshakeClient', () => {
         expect(tlsHandshakeClient('2026/12/10 08:44:37 panic: runtime error')).to.equal(undefined);
         expect(tlsHandshakeClient('')).to.equal(undefined);
         expect(tlsHandshakeClient('http: TLS handshake error from')).to.equal(undefined);
+    });
+});
+
+describe('go2rtc => rememberRefusedClient', () => {
+    const clients = (count: number): string[] => Array.from({ length: count }, (_, i) => `10.0.${i >> 8}.${i & 255}`);
+
+    it('should name each client once', () => {
+        const known = new Set<string>();
+        expect(rememberRefusedClient(known, '192.168.1.2')).to.equal(true);
+        expect(rememberRefusedClient(known, '192.168.1.2')).to.equal(false);
+        expect([...known]).to.deep.equal(['192.168.1.2']);
+    });
+
+    it(`should name exactly ${TLS_REFUSED_CLIENTS_MAX} clients and not the next one`, () => {
+        const known = new Set<string>();
+        const named = clients(TLS_REFUSED_CLIENTS_MAX + 1).map(client => rememberRefusedClient(known, client));
+        expect(named.slice(0, TLS_REFUSED_CLIENTS_MAX).every(Boolean)).to.equal(true);
+        expect(named[TLS_REFUSED_CLIENTS_MAX]).to.equal(false);
+        expect(known.size).to.equal(TLS_REFUSED_CLIENTS_MAX);
+    });
+
+    it('should name nobody with a limit of 0 and not grow the set', () => {
+        const known = new Set<string>();
+        expect(rememberRefusedClient(known, '192.168.1.2', 0)).to.equal(false);
+        expect(known.size).to.equal(0);
+    });
+
+    it('should name an empty address once like any other', () => {
+        const known = new Set<string>();
+        expect(rememberRefusedClient(known, '')).to.equal(true);
+        expect(rememberRefusedClient(known, '')).to.equal(false);
     });
 });
 

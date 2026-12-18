@@ -118,6 +118,26 @@ export const tlsHandshakeClient = (line: string): { client: string; certificateR
         : undefined;
 };
 
+/** Clients the log names for refusing the https certificate, at most; the rest stay at debug level. */
+export const TLS_REFUSED_CLIENTS_MAX = 100;
+
+/**
+ * Remembers a client that refused the certificate of the https player, so the log names each
+ * client once and at most `max` of them: a scan of the network must fill neither log nor memory.
+ *
+ * @param known Clients named so far, the new one is added
+ * @param client Address of the client, see tlsHandshakeClient()
+ * @param max Most clients to name
+ * @returns true when the client is to be named in the log
+ */
+export const rememberRefusedClient = (known: Set<string>, client: string, max = TLS_REFUSED_CLIENTS_MAX): boolean => {
+    if (known.has(client) || known.size >= max) {
+        return false;
+    }
+    known.add(client);
+    return true;
+};
+
 /**
  * Checks the port of the https player. It gets a listener of its own next to the plain API port,
  * because the adapter, its clips and the livestream ingest talk to go2rtc over plain http there.

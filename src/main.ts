@@ -22,7 +22,6 @@ import {
     P2PConnectionType,
     EufySecurity,
     CommandType,
-    ErrorCode,
     PropertyName,
     CommandName,
     PanTiltDirection,
@@ -31,7 +30,6 @@ import {
     StationNotFoundError,
     ensureError,
     LogLevel,
-    TFCardStatus,
     UnknownDevice,
     type PushMessage,
 } from 'eufy-security-client';
@@ -82,11 +80,13 @@ import {
     go2rtcStreamName,
     httpsPortProblem,
     pickHostAddress,
+    rememberRefusedClient,
     streamToGo2rtcFailed,
     tlsHandshakeClient,
 } from './lib/go2rtc';
 import { removeTlsFiles, writeTlsFiles } from './lib/go2rtcTls';
 import { createLineSplitter } from './lib/lines';
+import { commandResultError } from './lib/commandResult';
 import { renderStreamOverview, type StreamInfo } from './lib/overview';
 import {
     fixedStreamingQualities,
@@ -125,9 +125,6 @@ const LIVESTREAM_DATA_WAIT_DEFAULT = 15;
 const LIVESTREAM_START_ALLOWANCE = 120;
 /** sendTo command of the "Streams" tab in the instance settings. */
 const STREAM_OVERVIEW_COMMAND = 'streamOverview';
-
-/** Clients the log names for refusing the https certificate, at most; the rest stay at debug level. */
-const TLS_REFUSED_CLIENTS_MAX = 100;
 
 export class euSec extends Adapter {
     private eufy!: EufySecurity;
@@ -722,12 +719,7 @@ export class euSec extends Adapter {
                 return;
             }
             this.log.debug(`go2rtc: ${line}`);
-            if (
-                handshake.certificateRefused &&
-                !this.tlsRefusedClients.has(handshake.client) &&
-                this.tlsRefusedClients.size < TLS_REFUSED_CLIENTS_MAX
-            ) {
-                this.tlsRefusedClients.add(handshake.client);
+            if (handshake.certificateRefused && rememberRefusedClient(this.tlsRefusedClients, handshake.client)) {
                 this.log.warn(
                     `The device at ${handshake.client} does not accept the certificate of the https player. Open a player URL once in the browser of that device and accept the certificate, or choose a certificate it trusts`,
                 );
@@ -1710,29 +1702,10 @@ export class euSec extends Adapter {
     }
 
     private onStationCommandResult(station: Station, result: CommandResult): void {
-        if (
-            (result.return_code !== 0 &&
-                result.command_type !== CommandType.P2P_QUERY_STATUS_IN_LOCK &&
-                result.command_type !== CommandType.CMD_STORAGE_INFO_HB3 &&
-                result.command_type !== CommandType.CMD_SDINFO_EX &&
-                // The recording downloader logs these itself, at the level it chose.
-                result.command_type !== CommandType.CMD_DOWNLOAD_VIDEO &&
-                result.command_type !== CommandType.CMD_DOWNLOAD_CANCEL) ||
-            (result.return_code !== 0 &&
-                result.return_code !== ErrorCode.ERROR_DEV_BUSY &&
-                result.command_type === CommandType.CMD_STORAGE_INFO_HB3)
-        ) {
+        const error = commandResultError(result);
+        if (error !== undefined) {
             this.logger.error(
-                `Station: ${station.getSerial()} command ${CommandType[result.command_type]} failed with error: ${ErrorCode[result.return_code]} (${result.return_code})`,
-            );
-        } else if (
-            result.return_code !== 0 &&
-            result.return_code !== TFCardStatus.REMOVE &&
-            result.return_code !== TFCardStatus.BUSY &&
-            result.command_type === CommandType.CMD_SDINFO_EX
-        ) {
-            this.logger.error(
-                `Station: ${station.getSerial()} command ${CommandType[result.command_type]} failed with error: ${TFCardStatus[result.return_code]} (${result.return_code})`,
+                `Station: ${station.getSerial()} command ${CommandType[result.command_type]} failed with error: ${error}`,
             );
         }
     }
