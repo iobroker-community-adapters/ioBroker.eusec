@@ -1127,37 +1127,81 @@
                     "lg": 3,
                     "xl": 3
                 },
-                "keepConnectedStations": {
+                "_deviceListsRunning": {
+                    "type": "panel",
                     "newLine": true,
-                    "type": "selectSendTo",
-                    "command": "getDeviceChoices",
-                    "data": {
-                        "field": "keepConnectedStations"
+                    "hidden": "!_alive",
+                    "items": {
+                        "keepConnectedStations": {
+                            "type": "selectSendTo",
+                            "command": "getDeviceChoices",
+                            "data": {
+                                "field": "keepConnectedStations"
+                            },
+                            "multiple": true,
+                            "label": "Battery devices that stay connected",
+                            "help": "Serial numbers of standalone battery devices on permanent power (power supply or solar panel). Their P2P connection is not closed after 30 seconds. Drains the battery of a device that is not on permanent power.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        },
+                        "excludedDevices": {
+                            "newLine": true,
+                            "type": "selectSendTo",
+                            "command": "getDeviceChoices",
+                            "data": {
+                                "field": "excludedDevices"
+                            },
+                            "multiple": true,
+                            "label": "Excluded devices",
+                            "help": "Serial numbers of devices and stations this instance ignores: no states, no events, no pictures, no connection. Excluding a HomeBase excludes every device connected to it. The states of an excluded device are deleted.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        }
                     },
-                    "multiple": true,
-                    "label": "Battery devices that stay connected",
-                    "help": "Serial numbers of standalone battery devices on permanent power (power supply or solar panel). Their P2P connection is not closed after 30 seconds. Drains the battery of a device that is not on permanent power.",
                     "xs": 12,
                     "sm": 12,
                     "md": 12,
-                    "lg": 6,
-                    "xl": 6
+                    "lg": 12,
+                    "xl": 12
                 },
-                "excludedDevices": {
+                "_deviceListsStopped": {
+                    "type": "panel",
                     "newLine": true,
-                    "type": "selectSendTo",
-                    "command": "getDeviceChoices",
-                    "data": {
-                        "field": "excludedDevices"
+                    "hidden": "_alive",
+                    "items": {
+                        "keepConnectedStations": {
+                            "type": "chips",
+                            "label": "Battery devices that stay connected",
+                            "help": "Serial numbers of standalone battery devices on permanent power (power supply or solar panel). Their P2P connection is not closed after 30 seconds. Drains the battery of a device that is not on permanent power.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        },
+                        "excludedDevices": {
+                            "newLine": true,
+                            "type": "chips",
+                            "label": "Excluded devices",
+                            "help": "Serial numbers of devices and stations this instance ignores: no states, no events, no pictures, no connection. Excluding a HomeBase excludes every device connected to it. The states of an excluded device are deleted.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        }
                     },
-                    "multiple": true,
-                    "label": "Excluded devices",
-                    "help": "Serial numbers of devices and stations this instance ignores: no states, no events, no pictures, no connection. Excluding a HomeBase excludes every device connected to it. The states of an excluded device are deleted.",
                     "xs": 12,
                     "sm": 12,
                     "md": 12,
-                    "lg": 6,
-                    "xl": 6
+                    "lg": 12,
+                    "xl": 12
                 }
             }
         },
@@ -1366,21 +1410,54 @@
                     "lg": 3,
                     "xl": 3
                 },
-                "compatStreamDevices": {
+                "_compatStreamDevicesRunning": {
+                    "type": "panel",
                     "newLine": true,
-                    "type": "selectSendTo",
-                    "command": "getDeviceChoices",
-                    "data": {
-                        "field": "compatStreamDevices"
+                    "hidden": "!_alive",
+                    "items": {
+                        "compatStreamDevices": {
+                            "type": "selectSendTo",
+                            "command": "getDeviceChoices",
+                            "data": {
+                                "field": "compatStreamDevices"
+                            },
+                            "multiple": true,
+                            "label": "Devices with a compatibility stream",
+                            "help": "Serial numbers of cameras whose livestream is re-encoded to 720p H.264 before it reaches the player. For old WebViews, kiosk tablets and picky hardware decoders that cannot handle the resolution the camera sends. Costs CPU on the ioBroker host while such a stream is watched.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        }
                     },
-                    "multiple": true,
-                    "label": "Devices with a compatibility stream",
-                    "help": "Serial numbers of cameras whose livestream is re-encoded to 720p H.264 before it reaches the player. For old WebViews, kiosk tablets and picky hardware decoders that cannot handle the resolution the camera sends. Costs CPU on the ioBroker host while such a stream is watched.",
                     "xs": 12,
                     "sm": 12,
                     "md": 12,
-                    "lg": 6,
-                    "xl": 6
+                    "lg": 12,
+                    "xl": 12
+                },
+                "_compatStreamDevicesStopped": {
+                    "type": "panel",
+                    "newLine": true,
+                    "hidden": "_alive",
+                    "items": {
+                        "compatStreamDevices": {
+                            "type": "chips",
+                            "label": "Devices with a compatibility stream",
+                            "help": "Serial numbers of cameras whose livestream is re-encoded to 720p H.264 before it reaches the player. For old WebViews, kiosk tablets and picky hardware decoders that cannot handle the resolution the camera sends. Costs CPU on the ioBroker host while such a stream is watched.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        }
+                    },
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12
                 }
             }
         },
@@ -1407,21 +1484,54 @@
                     "lg": 12,
                     "xl": 12
                 },
-                "clipDevices": {
+                "_clipDevicesRunning": {
+                    "type": "panel",
                     "newLine": true,
-                    "type": "selectSendTo",
-                    "command": "getDeviceChoices",
-                    "data": {
-                        "field": "clipDevices"
+                    "hidden": "!_alive",
+                    "items": {
+                        "clipDevices": {
+                            "type": "selectSendTo",
+                            "command": "getDeviceChoices",
+                            "data": {
+                                "field": "clipDevices"
+                            },
+                            "multiple": true,
+                            "label": "Devices that record a clip on every detection",
+                            "help": "Serial numbers. The state record_clip starts a clip on every camera, listed or not.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        }
                     },
-                    "multiple": true,
-                    "label": "Devices that record a clip on every detection",
-                    "help": "Serial numbers. The state record_clip starts a clip on every camera, listed or not.",
                     "xs": 12,
                     "sm": 12,
                     "md": 12,
-                    "lg": 6,
-                    "xl": 6
+                    "lg": 12,
+                    "xl": 12
+                },
+                "_clipDevicesStopped": {
+                    "type": "panel",
+                    "newLine": true,
+                    "hidden": "_alive",
+                    "items": {
+                        "clipDevices": {
+                            "type": "chips",
+                            "label": "Devices that record a clip on every detection",
+                            "help": "Serial numbers. The state record_clip starts a clip on every camera, listed or not.",
+                            "xs": 12,
+                            "sm": 12,
+                            "md": 12,
+                            "lg": 6,
+                            "xl": 6
+                        }
+                    },
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12
                 },
                 "clipDuration": {
                     "newLine": true,

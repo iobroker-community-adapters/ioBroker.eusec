@@ -35,14 +35,33 @@ describe('io-package.json', () => {
         expect(items.clipKeep).to.include({ type: 'number', min: CLIP_KEEP.min, max: CLIP_KEEP.max });
     });
 
-    it('should let admin pick every serial number list from the devices the instance knows', () => {
-        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
-        const fields: Record<string, unknown> = {};
-        for (const tab of Object.values<{ items?: Record<string, unknown> }>(config.items)) {
-            Object.assign(fields, tab.items);
+    // Every field of jsonConfig with the hidden expression of the panel it sits in
+    interface Field {
+        schema: Record<string, unknown>;
+        panelHidden: unknown;
+    }
+    const collectFields = (
+        node: { items?: Record<string, unknown> },
+        panelHidden: unknown,
+        fields: Map<string, Field[]>,
+    ): void => {
+        for (const [attr, child] of Object.entries(node.items ?? {})) {
+            const schema = child as Record<string, unknown> & { items?: Record<string, unknown> };
+            if (schema.type === 'panel' || schema.type === 'tabs') {
+                collectFields(schema, schema.hidden ?? panelHidden, fields);
+            } else {
+                fields.set(attr, [...(fields.get(attr) ?? []), { schema, panelHidden }]);
+            }
         }
+    };
+
+    it('should let admin pick every serial number list from the devices while the instance runs', () => {
+        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const fields = new Map<string, Field[]>();
+        collectFields(config, undefined, fields);
         for (const field of ['keepConnectedStations', 'excludedDevices', 'compatStreamDevices', 'clipDevices']) {
-            expect(fields[field], field).to.deep.include({
+            const running = fields.get(field)?.find(({ panelHidden }) => panelHidden === '!_alive');
+            expect(running?.schema, field).to.deep.include({
                 type: 'selectSendTo',
                 command: DEVICE_CHOICES_COMMAND,
                 multiple: true,
@@ -50,5 +69,37 @@ describe('io-package.json', () => {
             });
             expect(parseDeviceChoiceRequest({ field }), field).to.not.equal(undefined);
         }
+    });
+
+    // A selectSendTo list with multiple only says "Cannot retrieve options, as instance is offline"
+    // while the instance is stopped, and excluding a device is needed exactly when it misbehaves.
+    it('should let every serial number list be typed in while the instance is stopped', () => {
+        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const fields = new Map<string, Field[]>();
+        collectFields(config, undefined, fields);
+        for (const field of ['keepConnectedStations', 'excludedDevices', 'compatStreamDevices', 'clipDevices']) {
+            const twins = fields.get(field) ?? [];
+            expect(twins.map(({ panelHidden }) => panelHidden).sort(), field).to.deep.equal(['!_alive', '_alive']);
+            const [running, stopped] = ['!_alive', '_alive'].map(hidden => twins.find(t => t.panelHidden === hidden)!);
+            // chips without a delimiter store an array of strings, like the list does
+            expect(stopped.schema, field).to.deep.include({ type: 'chips' });
+            expect(stopped.schema, field).to.not.have.property('delimiter');
+            expect(stopped.schema.label, field).to.equal(running.schema.label);
+            expect(stopped.schema.help, field).to.equal(running.schema.help);
+            expect(ioPackage.native[field], field).to.deep.equal([]);
+        }
+    });
+
+    it('should not show any other setting twice', () => {
+        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const fields = new Map<string, Field[]>();
+        collectFields(config, undefined, fields);
+        const twice = [...fields].filter(([, found]) => found.length > 1).map(([attr]) => attr);
+        expect(twice.sort()).to.deep.equal([
+            'clipDevices',
+            'compatStreamDevices',
+            'excludedDevices',
+            'keepConnectedStations',
+        ]);
     });
 });
