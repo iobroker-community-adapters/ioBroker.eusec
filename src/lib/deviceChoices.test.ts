@@ -1,9 +1,9 @@
 import { expect } from 'chai';
-import { EufySecurity } from 'eufy-security-client';
+import { DeviceType, EufySecurity } from 'eufy-security-client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { buildSerialOptions, deviceListsLoaded, parseDeviceChoiceRequest } from './deviceChoices';
+import { buildSerialOptions, deviceListsLoaded, offersStation, parseDeviceChoiceRequest } from './deviceChoices';
 
 describe('deviceChoices => deviceListsLoaded', () => {
     // The library's constructor is private; initialize() would log in to the cloud.
@@ -118,6 +118,28 @@ describe('deviceChoices => buildSerialOptions', () => {
     });
 });
 
+describe('deviceChoices => offersStation', () => {
+    it('should offer only standalone battery devices to keep connected', () => {
+        // The list offered every station, though the setting acts on battery devices only.
+        expect(offersStation('batteryStation', DeviceType.SOLO_CAMERA)).to.equal(true);
+        expect(offersStation('batteryStation', DeviceType.BATTERY_DOORBELL_PLUS_E340)).to.equal(true);
+        for (const type of [DeviceType.STATION, DeviceType.HB3, DeviceType.FLOODLIGHT, DeviceType.INDOOR_CAMERA]) {
+            expect(offersStation('batteryStation', type), String(type)).to.equal(false);
+        }
+    });
+
+    it('should offer every station to exclude and none to the camera lists', () => {
+        for (const type of [DeviceType.STATION, DeviceType.SOLO_CAMERA, -1, NaN]) {
+            expect(offersStation('any', type), String(type)).to.equal(true);
+            expect(offersStation('livestream', type), String(type)).to.equal(false);
+            expect(offersStation('clip', type), String(type)).to.equal(false);
+        }
+        for (const type of [-1, NaN, 99999]) {
+            expect(offersStation('batteryStation', type), String(type)).to.equal(false);
+        }
+    });
+});
+
 describe('deviceChoices => parseDeviceChoiceRequest', () => {
     it('should accept the four lists admin asks for', () => {
         expect(parseDeviceChoiceRequest({ field: 'clipDevices' })).to.deep.equal({
@@ -125,7 +147,7 @@ describe('deviceChoices => parseDeviceChoiceRequest', () => {
             kind: 'clip',
         });
         expect(parseDeviceChoiceRequest({ field: 'compatStreamDevices' })?.kind).to.equal('livestream');
-        expect(parseDeviceChoiceRequest({ field: 'keepConnectedStations' })?.kind).to.equal('station');
+        expect(parseDeviceChoiceRequest({ field: 'keepConnectedStations' })?.kind).to.equal('batteryStation');
         expect(parseDeviceChoiceRequest({ field: 'excludedDevices' })?.kind).to.equal('any');
     });
 

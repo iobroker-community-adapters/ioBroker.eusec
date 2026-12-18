@@ -2,19 +2,24 @@
  * The choices admin offers for the settings that hold lists of serial numbers, so nobody has to
  * copy serial numbers out of the object tree. Admin asks the running instance with `selectSendTo`.
  */
+import { Device } from 'eufy-security-client';
+
 import { parseSerialList } from './eufyApiCompat';
 
 /** The `sendTo` command admin's `selectSendTo` fields use. */
 export const DEVICE_CHOICES_COMMAND = 'getDeviceChoices';
 
-/** Which devices a list may hold; `clip` adds cameras on a HomeBase 3 without a livestream. */
-export type DeviceChoiceKind = 'livestream' | 'clip' | 'station' | 'any';
+/**
+ * Which devices a list may hold; `clip` adds cameras on a HomeBase 3 without a livestream,
+ * `batteryStation` are the standalone battery devices, each its own station.
+ */
+export type DeviceChoiceKind = 'livestream' | 'clip' | 'batteryStation' | 'any';
 
 /** The settings admin may ask about, and which devices each of them offers. */
 const FIELDS = {
     clipDevices: 'clip',
     compatStreamDevices: 'livestream',
-    keepConnectedStations: 'station',
+    keepConnectedStations: 'batteryStation',
     excludedDevices: 'any',
 } as const satisfies Record<string, DeviceChoiceKind>;
 
@@ -67,6 +72,18 @@ const STATUS = {
         'zh-cn': '已排除',
     },
 } as const satisfies Record<string, ioBroker.Translated>;
+
+/**
+ * Whether a list offers a station. `keepConnectedStations` only acts on a station the library
+ * closes the P2P connection of after 30 seconds: one whose type has a battery, which is a
+ * standalone battery device (shim 6). A HomeBase or a mains powered device keeps its connection
+ * anyway.
+ *
+ * @param kind The devices the list offers
+ * @param stationType The station's device type
+ */
+export const offersStation = (kind: DeviceChoiceKind, stationType: number): boolean =>
+    kind === 'any' || (kind === 'batteryStation' && Device.hasBattery(stationType));
 
 /**
  * Whether the library has its device and station lists, so asking for them answers at once.

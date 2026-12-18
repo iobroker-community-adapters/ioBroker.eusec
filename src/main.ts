@@ -114,6 +114,7 @@ import {
     buildSerialOptions,
     DEVICE_CHOICES_COMMAND,
     deviceListsLoaded,
+    offersStation,
     parseDeviceChoiceRequest,
     type DeviceChoice,
     type DeviceChoiceKind,
@@ -1060,7 +1061,7 @@ export class euSec extends Adapter {
     /**
      * Collects the devices and stations admin offers for a list of serial numbers.
      *
-     * @param kind Devices with a livestream, devices that can get clips, stations, or both devices and stations
+     * @param kind Devices with a livestream, devices that can get clips, standalone battery devices, or all devices and stations
      * @returns The choices, empty until the adapter has the device lists from the eufy cloud
      */
     private async collectDeviceChoices(kind: DeviceChoiceKind): Promise<DeviceChoice[]> {
@@ -1069,7 +1070,7 @@ export class euSec extends Adapter {
         }
         const choices: DeviceChoice[] = [];
         try {
-            if (kind !== 'station') {
+            if (kind !== 'batteryStation') {
                 for (const device of await this.eufy.getDevices()) {
                     if (
                         kind === 'any' ||
@@ -1080,8 +1081,8 @@ export class euSec extends Adapter {
                     }
                 }
             }
-            if (kind === 'station' || kind === 'any') {
-                for (const station of await this.eufy.getStations()) {
+            for (const station of await this.eufy.getStations()) {
+                if (offersStation(kind, station.getDeviceType())) {
                     choices.push({ serial: station.getSerial(), name: station.getName(), model: station.getModel() });
                 }
             }
