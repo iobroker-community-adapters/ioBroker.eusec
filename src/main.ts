@@ -1095,10 +1095,12 @@ export class euSec extends Adapter {
     /**
      * Collects every device with a livestream and the URLs it is played at.
      *
-     * @returns The devices, empty while the adapter is not connected to eufy
+     * @returns The devices, empty until the adapter has the device lists from the eufy cloud
      */
     private async collectStreams(): Promise<StreamInfo[]> {
-        if (!this.eufy) {
+        // getDevices() waits for the first cloud list, which never comes while a captcha or 2FA
+        // code is pending: admin's Streams tab would wait for an answer for good.
+        if (!deviceListsLoaded(this.eufy)) {
             return [];
         }
         const compatSerials = parseSerialList(this.config.compatStreamDevices);
