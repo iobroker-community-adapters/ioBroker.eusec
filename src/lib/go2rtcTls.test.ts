@@ -47,6 +47,29 @@ describe('go2rtcTls', () => {
         expect((await fs.stat(files.cert)).mode & 0o777).to.equal(0o600);
     });
 
+    it('should not write the key into the file that existed, which others may be able to read', async () => {
+        const key = path.join(dir, 'go2rtc-key.pem');
+        await fs.writeFile(key, 'old', { mode: 0o644 });
+        // A second name of the old file shows whether the key went into it.
+        await fs.link(key, path.join(dir, 'old-name'));
+        await writeTlsFiles(dir, { cert: CERT, key: KEY });
+        expect(await fs.readFile(key, 'utf8')).to.equal(KEY);
+        expect(await fs.readFile(path.join(dir, 'old-name'), 'utf8')).to.equal('old');
+        expect((await fs.readdir(dir)).sort()).to.deep.equal(['go2rtc-cert.pem', 'go2rtc-key.pem', 'old-name']);
+    });
+
+    it('should fail and leave no temporary file when the key cannot be put in place', async () => {
+        await fs.mkdir(path.join(dir, 'go2rtc-key.pem'));
+        let error: unknown;
+        try {
+            await writeTlsFiles(dir, { cert: CERT, key: KEY });
+        } catch (e) {
+            error = e;
+        }
+        expect(error).to.be.instanceOf(Error);
+        expect(await fs.readdir(dir)).to.deep.equal(['go2rtc-key.pem']);
+    });
+
     for (const certs of [
         { cert: '', key: KEY },
         { cert: CERT, key: '' },

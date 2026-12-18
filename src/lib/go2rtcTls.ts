@@ -3,6 +3,7 @@
  * configuration, because the adapter hands that configuration over on the command line
  * ("-config <JSON>"), where every user of the host can read it in the process list.
  */
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
@@ -16,10 +17,24 @@ export interface TlsCertificates {
     ca?: string;
 }
 
+/**
+ * Writes the data into a new file only the owner can read and moves it over the target. Writing
+ * into the target itself would put the key into a file that may still be readable by everyone,
+ * until a chmod afterwards - and into every hard link of it.
+ *
+ * @param file Path of the file
+ * @param data Content of the file
+ */
 const writePrivate = async (file: string, data: string): Promise<void> => {
-    await fs.writeFile(file, data, { mode: 0o600 });
-    // The mode of writeFile applies to a new file only.
-    await fs.chmod(file, 0o600);
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+        // "wx" refuses an existing file, so the mode really applies.
+        await fs.writeFile(temp, data, { mode: 0o600, flag: 'wx' });
+        await fs.rename(temp, file);
+    } catch (error) {
+        await fs.rm(temp, { force: true });
+        throw error;
+    }
 };
 
 /**
