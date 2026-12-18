@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { CLIP_DURATION, CLIP_KEEP } from './lib/clip';
 import { DEVICE_CHOICES_COMMAND, parseDeviceChoiceRequest } from './lib/deviceChoices';
+import { httpsPortProblem } from './lib/go2rtc';
 import { pollingIntervalMinutes } from './lib/utils';
 
 /**
@@ -78,6 +79,64 @@ describe('io-package.json', () => {
             pollingIntervalMinutes(value, () => (warned = true));
             expect(!!valid({ pollingInterval: value }), String(value)).to.equal(!warned);
         }
+    });
+
+    describe('https player', () => {
+        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const fields = config.items.liveTab.items;
+        const native = ioPackage.native;
+        const otherPorts = (data: Record<string, unknown>): unknown[] => [
+            data.go2rtc_api_port,
+            data.go2rtc_rtsp_port,
+            data.go2rtc_srtp_port,
+            data.go2rtc_webrtc_port,
+        ];
+
+        it('should ship a default https port that differs from the default go2rtc ports', () => {
+            expect(native.go2rtc_https).to.equal(false);
+            expect(native.go2rtc_https_port).to.equal(1985);
+            expect(httpsPortProblem(native.go2rtc_https_port, otherPorts(native))).to.equal(undefined);
+        });
+
+        it('should offer the https port in admin within the limits the runtime enforces', () => {
+            expect(fields.go2rtc_https_port).to.include({
+                type: 'number',
+                min: 1,
+                max: 65535,
+                validatorNoSaveOnError: true,
+            });
+            const valid = compileValidator(fields.go2rtc_https_port.validator);
+            for (const port of [0, 1, 1984, 1985, 8554, 8443, 8555, 65535, 65536, 1.5, -1, NaN, '1985', '', null]) {
+                const data = { ...native, go2rtc_https: true, go2rtc_https_port: port };
+                const problem = httpsPortProblem(port, otherPorts(data));
+                expect(!!valid(data), String(port)).to.equal(problem === undefined);
+            }
+            // with https off any port may be saved; the runtime does not use it then
+            expect(valid({ ...native, go2rtc_https: false, go2rtc_https_port: 0 })).to.equal(true);
+        });
+
+        it('should ship the certificate defaults with the types the adapter configuration declares', () => {
+            const declared = readFileSync(join(__dirname, 'lib', 'adapter-config.d.ts'), 'utf-8');
+            for (const [key, type] of [
+                ['go2rtc_https', 'boolean'],
+                ['go2rtc_https_port', 'number'],
+                ['certPublic', 'string'],
+                ['certPrivate', 'string'],
+                ['certChained', 'string'],
+            ]) {
+                expect(declared, key).to.match(new RegExp(`\\b${key}: ${type};`));
+                expect(typeof native[key], key).to.equal(type);
+            }
+            // no certificate is chosen until the user picks one
+            expect([native.certPublic, native.certPrivate, native.certChained]).to.deep.equal(['', '', '']);
+            for (const [key, certType] of [
+                ['certPublic', 'public'],
+                ['certPrivate', 'private'],
+                ['certChained', 'chained'],
+            ]) {
+                expect(fields[key], key).to.include({ type: 'certificate', certType });
+            }
+        });
     });
 
     it('should let admin pick every serial number list from the devices while the instance runs', () => {
