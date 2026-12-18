@@ -610,6 +610,22 @@ describe('utils => deleteDeviceObjects', () => {
         expect(deleted).to.deep.equal(['eusec.0.T1.cameras.T2.name']);
     });
 
+    it('should delete the empty list of devices that were stored under "unknown" before the start', async () => {
+        // The cleanup at the start deleted such devices one by one and left their list behind.
+        const { adapter, objects } = liveAdapter({
+            'eusec.0.T1.unknown': node('folder'),
+            'eusec.0.T1.unknown.T5': node('device'),
+            'eusec.0.T1.unknown.T5.name': stateObject('name', 'string'),
+            'eusec.0.T1.unknown.T6': node('device'),
+            'eusec.0.T1.cameras': node('folder'),
+            'eusec.0.T1.cameras.T5': node('device'),
+        });
+        for (const id of ['eusec.0.T1.unknown.T5', 'eusec.0.T1.unknown.T6']) {
+            await deleteDeviceObjects(adapter, id.slice('eusec.0.'.length));
+        }
+        expect(Object.keys(objects)).to.deep.equal(['eusec.0.T1.cameras', 'eusec.0.T1.cameras.T5']);
+    });
+
     it('should delete the device list when two of its devices are removed at the same time', async () => {
         // The library removes the devices of one refresh in a row; each removal read the objects
         // before the other one deleted anything, found the other device, and the list stayed.

@@ -1599,7 +1599,8 @@ export class euSec extends Adapter {
                             devices[deviceSerials.indexOf(serial)].getStateChannel() !== 'unknown' &&
                             stateChannel === 'unknown')
                     ) {
-                        this.logKeptObjects(await deleteObjectTree(this, id._id));
+                        // with its device list once that is empty, like a device removed while running
+                        this.logKeptObjects(await deleteDeviceObjects(this, id._id.slice(this.namespace.length + 1)));
                     }
                 }
             }
