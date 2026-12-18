@@ -103,6 +103,7 @@ import {
     fetchStreamCounts,
     isClipTrigger,
     normalizeClipConfig,
+    protectClipFolder,
     pruneAllClips,
     removeClipFolder,
     type ClipConfig,
@@ -418,6 +419,9 @@ export class euSec extends Adapter {
                 duration: this.config.clipDuration,
                 keep: this.config.clipKeep,
             });
+            await protectClipFolder(path.join(getAbsoluteInstanceDataDir(this), 'clips'), message =>
+                this.logger.debug(message),
+            );
             await pruneAllClips(path.join(getAbsoluteInstanceDataDir(this), 'clips'), this.clipConfig.keep, message =>
                 this.logger.debug(message),
             );

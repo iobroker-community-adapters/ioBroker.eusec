@@ -22,6 +22,7 @@ import {
     fetchStreamCounts,
     isClipTrigger,
     normalizeClipConfig,
+    protectClipFolder,
     pruneAllClips,
     pruneClips,
     removeClipFolder,
@@ -33,6 +34,8 @@ import {
     type ClipProcess,
 } from './clip';
 import { DEFAULT_OPTIONS } from './ondemand';
+
+const posix = process.platform !== 'win32';
 
 describe('clip => normalizeClipConfig', () => {
     it('should keep valid values', () => {
@@ -1425,6 +1428,9 @@ describe('clip => pruneAllClips and removeClipFolder', () => {
     });
     afterEach(async () => {
         await fs.rm(root, { recursive: true, force: true });
+        for (const tempDir of tempDirs.splice(0)) {
+            await fs.rm(tempDir, { recursive: true, force: true });
+        }
     });
 
     it('should apply the keep setting to the folder of every device, also one no longer listed', async () => {
@@ -1496,6 +1502,46 @@ describe('clip => pruneAllClips and removeClipFolder', () => {
         expect(warn).to.deep.equal([]);
         expect(await fs.readdir(dir)).to.deep.equal([]);
         expect((await fs.readdir(outside)).sort()).to.deep.equal(clips('L'));
+    });
+
+    (posix ? it : it.skip)('should create the clip folder for the owner only', async () => {
+        const created = path.join(root, 'new', 'clips');
+        await protectClipFolder(created, () => undefined);
+        expect((await fs.stat(created)).mode & 0o777).to.equal(0o700);
+    });
+
+    (posix ? it : it.skip)('should take the rights of others from an existing clip folder', async () => {
+        await fs.chmod(dir, 0o755);
+        await protectClipFolder(dir, () => undefined);
+        expect((await fs.stat(dir)).mode & 0o777).to.equal(0o700);
+        expect(await fs.readdir(dir)).to.deep.equal([]);
+    });
+
+    (posix ? it : it.skip)(
+        'should create a missing clip folder for the owner only when a clip is recorded',
+        async () => {
+            const h = await makeHarness();
+            await fs.rm(h.dir, { recursive: true });
+            const result = h.recorder.record('A', 'x');
+            await until(() => h.spawned.length === 1);
+            await h.spawned[0].succeed();
+            expect(await result).to.not.equal(undefined);
+            expect((await fs.stat(h.dir)).mode & 0o777).to.equal(0o700);
+            expect((await fs.stat(path.join(h.dir, 'A'))).mode & 0o777).to.equal(0o700);
+        },
+    );
+
+    it('should create the clip folder on every platform and not throw when it cannot', async () => {
+        const created = path.join(root, 'new', 'clips');
+        const debug: string[] = [];
+        await protectClipFolder(created, message => debug.push(message));
+        expect((await fs.stat(created)).isDirectory()).to.equal(true);
+        expect(debug).to.deep.equal([]);
+        // Below a file no folder can be created.
+        await fs.writeFile(path.join(root, 'file'), 'x');
+        await protectClipFolder(path.join(root, 'file', 'clips'), message => debug.push(message));
+        expect(debug).to.have.length(1);
+        expect(debug[0]).to.include('Cannot restrict the access to the clip folder');
     });
 });
 

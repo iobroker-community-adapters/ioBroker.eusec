@@ -220,6 +220,30 @@ export const pruneAllClips = async (dir: string, keep: number, debug: (message: 
 };
 
 /**
+ * Mode of the clip folder: clips show the inside and the surroundings of a home, so only the user
+ * the adapter runs as may open them. The files inside keep the default mode; the folder guards them.
+ */
+export const CLIP_FOLDER_MODE = 0o700;
+
+/**
+ * Creates the clip folder readable by the adapter's user only, and takes the rights of others
+ * from a folder created by an earlier version. Run at start. Errors are logged at debug level:
+ * Windows knows no such mode, and a folder that cannot be created fails the first clip anyway.
+ *
+ * @param dir Folder that holds one sub folder of clips per device
+ * @param debug Debug logger
+ */
+export const protectClipFolder = async (dir: string, debug: (message: string) => void): Promise<void> => {
+    try {
+        await fs.mkdir(dir, { recursive: true, mode: CLIP_FOLDER_MODE });
+        // mkdir leaves an existing folder as it is.
+        await fs.chmod(dir, CLIP_FOLDER_MODE);
+    } catch (error) {
+        debug(`Cannot restrict the access to the clip folder: ${(error as Error).message}`);
+    }
+};
+
+/**
  * Deletes the clip folder of a device that was removed from the account. Never throws.
  *
  * @param dir Folder that holds one sub folder of clips per device
@@ -574,7 +598,8 @@ export class ClipRecorder {
                 );
             }
             const folder = path.join(options.dir, serial);
-            await fs.mkdir(folder, { recursive: true });
+            // Also creates the clip folder itself when it is missing, then with the same mode.
+            await fs.mkdir(folder, { recursive: true, mode: CLIP_FOLDER_MODE });
             const file = path.join(folder, clipFileName(serial, (hooks.now ?? (() => new Date()))()));
             part = `${file}.part`;
             if (this.closed) {
