@@ -614,8 +614,12 @@ export class RecordingDownloader {
             await fs.rename(part, file);
             return file;
         } finally {
+            // A failed delete (a virus scanner holding the file on Windows) must not turn a saved
+            // recording into a failed one; pruneClips removes the leftover once it is 10 min old.
             for (const leftover of [rawVideo, rawAudio, part]) {
-                await fs.rm(leftover, { force: true });
+                await fs.rm(leftover, { force: true }).catch((error: Error) => {
+                    this.hooks.log.debug(`Cannot delete ${leftover}: ${error.message}`);
+                });
             }
         }
     }

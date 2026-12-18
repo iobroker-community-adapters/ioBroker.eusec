@@ -545,6 +545,28 @@ describe('recording => RecordingDownloader', () => {
         expect(h.published).to.deep.equal([]);
     });
 
+    it('should report a saved recording as saved when a raw file cannot be deleted', async () => {
+        const h = await createHarness(20);
+        // A directory in place of the raw audio file makes its delete fail, as a virus scanner
+        // holding the file does on Windows (EBUSY, EPERM).
+        const blocked = path.join(h.dir, 'CAM', 'CAM_20261210-082348.mp4.audio');
+        await fs.mkdir(blocked, { recursive: true });
+        h.downloader.schedule('CAM', PATH);
+        await h.clock.advance(35_000);
+        answer(h, 0);
+        send(h, 'CAM', Buffer.from('video'), Buffer.alloc(0));
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed(mp4WithDuration(17));
+        await until(() => h.logs.info.length === 1);
+        const file = path.join(h.dir, 'CAM', 'CAM_20261210-082348.mp4');
+        expect(h.published).to.deep.equal([{ serial: 'CAM', file }]);
+        expect(h.logs.info[0]).to.include('saved');
+        expect(h.logs.warn).to.deep.equal([]);
+        expect(h.logs.debug.some(l => l.startsWith(`Cannot delete ${blocked}`))).to.equal(true);
+        expect(existsSync(file)).to.equal(true);
+    });
+
     it('should warn when the HomeBase sends no video', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
