@@ -291,7 +291,7 @@ const asRecordingEvents = (emitter: EventEmitter): RecordingEvents => ({
 
 const harnesses: RecordingHarness[] = [];
 
-const createHarness = async (clipLength: unknown = 20, keep = 10): Promise<RecordingHarness> => {
+const createHarness = async (clipLength: unknown = 20, keep = 10, maxBytes?: number): Promise<RecordingHarness> => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eusec-recording-'));
     const clock = new FakeClock();
     const events = new EventEmitter();
@@ -323,7 +323,7 @@ const createHarness = async (clipLength: unknown = 20, keep = 10): Promise<Recor
                 warn: m => logs.warn.push(m),
             },
         },
-        { dir, ffmpeg: 'ffmpeg', keep },
+        { dir, ffmpeg: 'ffmpeg', keep, maxBytes },
     );
     const harness = { downloader, clock, events, station, spawned, published, logs, dir };
     harnesses.push(harness);
@@ -333,6 +333,29 @@ const createHarness = async (clipLength: unknown = 20, keep = 10): Promise<Recor
 /** The station's answer to the download request. */
 const answer = (h: RecordingHarness, code: number): void => {
     h.events.emit('station command result', h.station, { command_type: 1024, return_code: code });
+};
+
+/**
+ * Advances the clock to the next download request and waits for it: the clip folder is created on
+ * the thread pool before the request goes out.
+ */
+const request = async (h: RecordingHarness, ms = 35_000): Promise<void> => {
+    const count = h.station.downloads.length + 1;
+    await h.clock.advance(ms);
+    await until(() => h.station.downloads.length >= count);
+};
+
+/** Files in the camera's clip folder once the cleanup after a download is through. */
+const settledFiles = async (h: RecordingHarness, expected: string[]): Promise<string[]> => {
+    let names: string[] = [];
+    for (let i = 0; i < 50; i++) {
+        names = await fs.readdir(path.join(h.dir, 'CAM'));
+        if (names.length === expected.length) {
+            break;
+        }
+        await flushAll();
+    }
+    return names;
 };
 
 /** The station sends a recording and ends the download. */
@@ -364,7 +387,7 @@ describe('recording => RecordingDownloader', () => {
         h.downloader.schedule('CAM', PATH);
         await h.clock.advance(34_999);
         expect(h.station.downloads).to.deep.equal([]);
-        await h.clock.advance(1);
+        await request(h, 1);
         expect(h.station.downloads).to.deep.equal([PATH]);
         answer(h, 0);
         send(h, 'CAM');
@@ -372,11 +395,15 @@ describe('recording => RecordingDownloader', () => {
         await until(() => h.spawned.length === 1);
         expect(h.spawned[0].args).to.include('h264');
         expect(h.spawned[0].args).to.include('aac');
+        // The raw files are complete and closed when ffmpeg reads them.
+        const [video, audio] = h.spawned[0].args.flatMap((arg, i, args) => (arg === '-i' ? [args[i + 1]] : []));
+        expect(await fs.readFile(video, 'latin1')).to.equal('video');
+        expect(await fs.readFile(audio, 'latin1')).to.equal('audio');
         await h.spawned[0].succeed(mp4WithDuration(17));
         await until(() => h.published.length === 1);
         const file = path.join(h.dir, 'CAM', 'CAM_20261210-082348.mp4');
         expect(h.published).to.deep.equal([{ serial: 'CAM', file }]);
-        expect(await fs.readdir(path.join(h.dir, 'CAM'))).to.deep.equal(['CAM_20261210-082348.mp4']);
+        expect(await settledFiles(h, ['CAM_20261210-082348.mp4'])).to.deep.equal(['CAM_20261210-082348.mp4']);
         expect(h.logs.info.some(l => l.includes('saved') && l.includes('17 s long') && l.includes('35 s'))).to.equal(
             true,
         );
@@ -386,7 +413,7 @@ describe('recording => RecordingDownloader', () => {
     it('should mux H.265 without audio when the recording has none', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         send(h, 'CAM', Buffer.from('video'), Buffer.alloc(0), { videoCodec: 1, videoFPS: 20 });
         await h.clock.advance(FINISH_DRAIN_MS);
@@ -399,7 +426,7 @@ describe('recording => RecordingDownloader', () => {
     it('should warn and publish nothing for an error answer', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, -104);
         await until(() => h.logs.warn.length === 1);
         expect(h.logs.warn[0]).to.include('-104');
@@ -410,7 +437,7 @@ describe('recording => RecordingDownloader', () => {
     it('should cancel and warn without an answer within 30 s', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         await h.clock.advance(FIRST_ANSWER_MS - 1);
         expect(h.logs.warn).to.deep.equal([]);
         await h.clock.advance(1);
@@ -422,7 +449,7 @@ describe('recording => RecordingDownloader', () => {
     it('should cancel and warn when the download does not end within 180 s', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         h.events.emit(
             'station download start',
@@ -442,7 +469,7 @@ describe('recording => RecordingDownloader', () => {
     it('should give the whole download 180 s from the accepted request, not again from its start', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         await h.clock.advance(100_000);
         h.events.emit(
@@ -459,10 +486,40 @@ describe('recording => RecordingDownloader', () => {
         expect(h.logs.warn[0]).to.include('no end of the download within 180 s');
     });
 
-    it('should cancel a recording that grows beyond the memory limit', async () => {
+    it('should save a recording of exactly the size limit', async () => {
+        const h = await createHarness(20, 10, 10);
+        h.downloader.schedule('CAM', PATH);
+        await request(h);
+        answer(h, 0);
+        send(h, 'CAM', Buffer.from('vvvvvv'), Buffer.from('aaaa'));
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed(mp4WithDuration(17));
+        await until(() => h.published.length === 1);
+        expect(h.station.cancels).to.equal(0);
+        expect(h.logs.warn).to.deep.equal([]);
+        expect(await settledFiles(h, ['CAM_20261210-082348.mp4'])).to.deep.equal(['CAM_20261210-082348.mp4']);
+    });
+
+    it('should cancel a recording one byte beyond the size limit and leave no files', async () => {
+        const h = await createHarness(20, 10, 10);
+        h.downloader.schedule('CAM', PATH);
+        await request(h);
+        answer(h, 0);
+        send(h, 'CAM', Buffer.from('vvvvvv'), Buffer.from('aaaaa'));
+        await until(() => h.logs.warn.length === 1);
+        expect(h.logs.warn[0]).to.include('larger than');
+        expect(h.station.cancels).to.equal(1);
+        await h.clock.advance(FINISH_DRAIN_MS);
+        expect(h.spawned).to.deep.equal([]);
+        expect(h.published).to.deep.equal([]);
+        expect(await settledFiles(h, [])).to.deep.equal([]);
+    });
+
+    it('should name the real size limit in the warning', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         const videoStream = new PassThrough();
         h.events.emit(
@@ -473,17 +530,75 @@ describe('recording => RecordingDownloader', () => {
             videoStream,
             new PassThrough(),
         );
-        const chunk = Buffer.alloc(1024 * 1024);
-        for (let i = 0; i <= MAX_RECORDING_BYTES / chunk.length; i++) {
-            videoStream.write(chunk);
-        }
+        // One chunk beyond the limit is refused before anything of it is written.
+        videoStream.write(Buffer.alloc(MAX_RECORDING_BYTES + 1));
         await until(() => h.logs.warn.length === 1);
-        expect(h.logs.warn[0]).to.include('larger than 200 MB');
+        expect(h.logs.warn[0]).to.include('larger than 128 MB');
+        expect(await settledFiles(h, [])).to.deep.equal([]);
+    });
+
+    it('should cancel the download and leave no files when a raw file cannot be written', async () => {
+        const h = await createHarness(20);
+        // A directory in place of the raw video file makes opening it fail.
+        const blocked = path.join(h.dir, 'CAM', 'CAM_20261210-082348.mp4.video');
+        await fs.mkdir(blocked, { recursive: true });
+        h.downloader.schedule('CAM', PATH);
+        await request(h);
+        answer(h, 0);
+        const videoStream = new PassThrough();
+        const audioStream = new PassThrough();
+        h.events.emit(
+            'station download start',
+            h.station,
+            camera('CAM'),
+            { videoCodec: 0, videoFPS: 15 },
+            videoStream,
+            audioStream,
+        );
+        videoStream.write(Buffer.from('video'));
+        audioStream.write(Buffer.from('audio'));
+        await until(() => h.logs.warn.length === 1);
+        expect(h.logs.warn[0]).to.include('failed');
         expect(h.station.cancels).to.equal(1);
+        // Chunks after the failure are dropped.
+        videoStream.write(Buffer.from('more'));
         h.events.emit('station download finish', h.station, camera('CAM'));
         await h.clock.advance(FINISH_DRAIN_MS);
         expect(h.spawned).to.deep.equal([]);
         expect(h.published).to.deep.equal([]);
+        // Only the directory stays; the raw audio file is gone.
+        expect(await settledFiles(h, ['CAM_20261210-082348.mp4.video'])).to.deep.equal([
+            'CAM_20261210-082348.mp4.video',
+        ]);
+    });
+
+    it('should delete the raw files of a download cut off by close', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await request(h);
+        answer(h, 0);
+        const videoStream = new PassThrough();
+        const audioStream = new PassThrough();
+        h.events.emit(
+            'station download start',
+            h.station,
+            camera('CAM'),
+            { videoCodec: 0, videoFPS: 15 },
+            videoStream,
+            audioStream,
+        );
+        videoStream.write(Buffer.from('video'));
+        audioStream.write(Buffer.from('audio'));
+        expect(
+            await settledFiles(h, ['CAM_20261210-082348.mp4.audio', 'CAM_20261210-082348.mp4.video']),
+            'written while the download runs',
+        ).to.deep.equal(['CAM_20261210-082348.mp4.audio', 'CAM_20261210-082348.mp4.video']);
+        h.downloader.close();
+        await until(() => h.logs.debug.some(l => l.includes('stopping')));
+        expect(h.station.cancels).to.equal(1);
+        expect(await settledFiles(h, [])).to.deep.equal([]);
+        expect(h.logs.warn).to.deep.equal([]);
+        expect(h.spawned).to.deep.equal([]);
     });
 
     it('should refuse a serial number that is not one', async () => {
@@ -499,7 +614,7 @@ describe('recording => RecordingDownloader', () => {
         await fs.mkdir(path.join(h.dir, 'CAM'), { recursive: true });
         await fs.writeFile(path.join(h.dir, 'CAM', 'CAM_20261210-082400.mp4'), 'x');
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         send(h, 'CAM');
         await h.clock.advance(FINISH_DRAIN_MS);
@@ -517,7 +632,7 @@ describe('recording => RecordingDownloader', () => {
     it('should ignore answers and downloads of other stations and cameras', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         h.events.emit(
             'station command result',
             { getSerial: () => 'OTHER' },
@@ -533,7 +648,7 @@ describe('recording => RecordingDownloader', () => {
     it('should leave no file and keep clip_path when ffmpeg fails', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         send(h, 'CAM');
         await h.clock.advance(FINISH_DRAIN_MS);
@@ -541,7 +656,7 @@ describe('recording => RecordingDownloader', () => {
         await h.spawned[0].fail('Invalid data found when processing input');
         await until(() => h.logs.warn.length === 1);
         expect(h.logs.warn[0]).to.include('Invalid data found');
-        expect(await fs.readdir(path.join(h.dir, 'CAM'))).to.deep.equal([]);
+        expect(await settledFiles(h, [])).to.deep.equal([]);
         expect(h.published).to.deep.equal([]);
     });
 
@@ -552,7 +667,7 @@ describe('recording => RecordingDownloader', () => {
         const blocked = path.join(h.dir, 'CAM', 'CAM_20261210-082348.mp4.audio');
         await fs.mkdir(blocked, { recursive: true });
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         send(h, 'CAM', Buffer.from('video'), Buffer.alloc(0));
         await h.clock.advance(FINISH_DRAIN_MS);
@@ -563,6 +678,7 @@ describe('recording => RecordingDownloader', () => {
         expect(h.published).to.deep.equal([{ serial: 'CAM', file }]);
         expect(h.logs.info[0]).to.include('saved');
         expect(h.logs.warn).to.deep.equal([]);
+        await until(() => h.logs.debug.some(l => l.startsWith(`Cannot delete ${blocked}`)));
         expect(h.logs.debug.some(l => l.startsWith(`Cannot delete ${blocked}`))).to.equal(true);
         expect(existsSync(file)).to.equal(true);
     });
@@ -570,7 +686,7 @@ describe('recording => RecordingDownloader', () => {
     it('should warn when the HomeBase sends no video', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         send(h, 'CAM', Buffer.alloc(0), Buffer.alloc(0));
         await h.clock.advance(FINISH_DRAIN_MS);
@@ -595,7 +711,7 @@ describe('recording => RecordingDownloader', () => {
         const h = await createHarness(20);
         h.station.startError = new Error('cannot send the HomeBase 3 download command: x');
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         await until(() => h.logs.warn.length === 1);
         expect(h.logs.warn[0]).to.include('cannot send the HomeBase 3 download command');
     });
@@ -612,7 +728,7 @@ describe('recording => RecordingDownloader', () => {
     it('should cancel a running download on close without a warning', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         h.downloader.close();
         await until(() => h.logs.debug.some(l => l.includes('stopping')));
@@ -624,7 +740,7 @@ describe('recording => RecordingDownloader', () => {
     it('should end ffmpeg on close', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         send(h, 'CAM');
         await h.clock.advance(FINISH_DRAIN_MS);
@@ -657,7 +773,7 @@ describe('recording => RecordingDownloader', () => {
     it('should kill a hanging ffmpeg, warn once and leave no files', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, 0);
         send(h, 'CAM');
         await h.clock.advance(FINISH_DRAIN_MS);
@@ -674,7 +790,7 @@ describe('recording => RecordingDownloader', () => {
         expect(h.spawned[0].signals).to.deep.equal(['SIGTERM', 'SIGKILL']);
         expect(h.logs.warn[0]).to.include('did not finish within 60 seconds');
         expect(h.published).to.deep.equal([]);
-        expect(await fs.readdir(path.join(h.dir, 'CAM'))).to.deep.equal([]);
+        expect(await settledFiles(h, [])).to.deep.equal([]);
     });
 
     const PATH2 = PATH.replace(/082348/g, '082400');
@@ -683,7 +799,7 @@ describe('recording => RecordingDownloader', () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         expect(h.station.downloads).to.deep.equal([PATH]);
         expect(h.logs.debug.some(l => l.includes('already'))).to.equal(true);
     });
@@ -692,7 +808,7 @@ describe('recording => RecordingDownloader', () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
         h.downloader.schedule('CAM2', PATH2);
-        await h.clock.advance(35_000);
+        await request(h);
         expect(h.station.downloads).to.deep.equal([PATH]);
         answer(h, 0);
         send(h, 'CAM');
@@ -707,7 +823,7 @@ describe('recording => RecordingDownloader', () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
         h.downloader.schedule('CAM2', PATH2);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, -104);
         await until(() => h.station.downloads.length === 2);
         expect(h.station.downloads).to.deep.equal([PATH, PATH2]);
@@ -716,11 +832,12 @@ describe('recording => RecordingDownloader', () => {
     it('should ask once more 30 s after -111, then succeed', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, -111);
+        await until(() => h.logs.debug.some(l => l.includes('asking again')));
         await h.clock.advance(RETRY_MS - 1);
         expect(h.station.downloads).to.deep.equal([PATH]);
-        await h.clock.advance(1);
+        await request(h, 1);
         expect(h.station.downloads).to.deep.equal([PATH, PATH]);
         answer(h, 0);
         send(h, 'CAM');
@@ -734,9 +851,10 @@ describe('recording => RecordingDownloader', () => {
     it('should log at info level and give up after -111 twice', async () => {
         const h = await createHarness(20);
         h.downloader.schedule('CAM', PATH);
-        await h.clock.advance(35_000);
+        await request(h);
         answer(h, -111);
-        await h.clock.advance(RETRY_MS);
+        await until(() => h.logs.debug.some(l => l.includes('asking again')));
+        await request(h, RETRY_MS);
         answer(h, -111);
         await until(() => h.logs.info.length === 1);
         expect(h.logs.info[0]).to.include('not on the HomeBase');

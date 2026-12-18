@@ -1,3 +1,4 @@
+import { createWriteStream, type WriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -199,10 +200,12 @@ export const FINISH_DRAIN_MS = 500;
 /** Longest run of ffmpeg, in ms. */
 export const MUX_LIMIT_MS = 60_000;
 /**
- * Largest recording kept in memory, in bytes. The test recordings had 2-4 MB; 120 s at the highest
- * quality stay far below.
+ * Largest recording written to disk, in bytes; a HomeBase that sends more until TRANSFER_MS is cut
+ * off. The test recordings took 2-4 MB for 7-14 s, at most about 0.6 MB/s. The longest recording the
+ * downloader waits for is 165 s (RECORDING_WAIT.max less the margin), about 95 MB at that rate; the
+ * cap leaves a third more for cameras with a higher bit rate.
  */
-export const MAX_RECORDING_BYTES = 200 * 1024 * 1024;
+export const MAX_RECORDING_BYTES = 128 * 1024 * 1024;
 /** Number of recordings remembered to skip duplicate pushes. */
 export const SEEN_LIMIT = 100;
 
@@ -250,14 +253,44 @@ export interface RecordingOptions {
     dir: string;
     ffmpeg: string;
     keep: number;
+    /** Size limit of a download in bytes, MAX_RECORDING_BYTES if not given; replaced in tests. */
+    maxBytes?: number;
+}
+
+/** The raw files a download is written to. */
+interface RawFiles {
+    video: string;
+    audio: string;
 }
 
 interface Transfer {
     code: number;
     meta?: RecordingMetadata;
-    video: Buffer;
-    audio: Buffer;
+    /** Bytes written to the raw files. */
+    video: number;
+    audio: number;
 }
+
+/**
+ * Ends or destroys a file stream and waits until its file is closed: Windows refuses to delete an
+ * open file.
+ *
+ * @param out The file stream
+ * @param destroy Whether to drop what is not written yet
+ */
+const closeFile = (out: WriteStream, destroy: boolean): Promise<void> =>
+    new Promise(resolve => {
+        if (out.closed) {
+            resolve();
+            return;
+        }
+        out.once('close', () => resolve());
+        if (destroy || out.destroyed) {
+            out.destroy();
+        } else {
+            out.end();
+        }
+    });
 
 /**
  * Downloads HomeBase 3 recordings after detection pushes and publishes them like event clips. A
@@ -406,6 +439,10 @@ export class RecordingDownloader {
      */
     private async fetch(serial: string, filePath: string, waited: number): Promise<number | undefined> {
         const { hooks } = this;
+        const folder = path.join(this.options.dir, serial);
+        const file = path.join(folder, recordingFileName(serial, filePath, (hooks.now ?? (() => new Date()))()));
+        const raw: RawFiles = { video: `${file}.video`, audio: `${file}.audio` };
+        const part = `${file}.part`;
         try {
             const device = await hooks.getDevice(serial);
             const station = await hooks.getStation(device.getStationSerial());
@@ -413,18 +450,18 @@ export class RecordingDownloader {
             if (this.closed) {
                 throw new Error('the adapter is stopping');
             }
-            const transfer = await this.transfer(station, device, filePath);
+            await fs.mkdir(folder, { recursive: true });
+            const transfer = await this.transfer(station, device, filePath, raw);
             if (transfer.code !== 0) {
                 if (transfer.code === MISSING_CODE) {
                     return transfer.code;
                 }
                 throw new Error(`the HomeBase answered ${transfer.code}`);
             }
-            if (transfer.video.length === 0) {
+            if (transfer.video === 0) {
                 throw new Error('the HomeBase sent no video');
             }
-            const folder = path.join(this.options.dir, serial);
-            const file = await this.save(folder, serial, filePath, transfer);
+            await this.save(raw, part, file, transfer);
             const seconds = await readMp4Duration(file);
             await hooks.publish(serial, file);
             hooks.log.info(
@@ -448,6 +485,14 @@ export class RecordingDownloader {
                 hooks.log.warn(message);
             }
             return undefined;
+        } finally {
+            // A failed delete (a virus scanner holding the file on Windows) must not turn a saved
+            // recording into a failed one; pruneClips removes the leftover once it is 10 min old.
+            for (const leftover of [raw.video, raw.audio, part]) {
+                await fs.rm(leftover, { force: true }).catch((error: Error) => {
+                    hooks.log.debug(`Cannot delete ${leftover}: ${error.message}`);
+                });
+            }
         }
     }
 
@@ -467,16 +512,24 @@ export class RecordingDownloader {
         }
     }
 
-    private transfer(station: RecordingStation, device: RecordingDevice, filePath: string): Promise<Transfer> {
+    private transfer(
+        station: RecordingStation,
+        device: RecordingDevice,
+        filePath: string,
+        raw: RawFiles,
+    ): Promise<Transfer> {
         const { events } = this.hooks;
+        const maxBytes = this.options.maxBytes ?? MAX_RECORDING_BYTES;
         return new Promise((resolve, reject) => {
-            const video: Buffer[] = [];
-            const audio: Buffer[] = [];
+            const files: WriteStream[] = [];
+            const written = { video: 0, audio: 0 };
             let meta: RecordingMetadata | undefined;
             let timer: unknown;
             let done = false;
             let transferring = false;
+            let started = false;
             let bytes = 0;
+            let writeError: Error | undefined;
             const cancelDownload = (): void => {
                 try {
                     station.cancelDownload(device);
@@ -501,11 +554,15 @@ export class RecordingDownloader {
                 events.off('station download finish', onFinish);
                 this.cancels.delete(cancel);
                 /* eslint-enable @typescript-eslint/no-use-before-define */
-                if (error) {
-                    reject(error);
-                } else {
-                    resolve({ code, meta, video: Buffer.concat(video), audio: Buffer.concat(audio) });
-                }
+                // The files are closed before the caller muxes or deletes them.
+                void Promise.all(files.map(out => closeFile(out, error !== undefined))).then(() => {
+                    const failure = error ?? writeError;
+                    if (failure) {
+                        reject(failure);
+                    } else {
+                        resolve({ code, meta, ...written });
+                    }
+                });
             };
             const cancel = (): void => {
                 cancelDownload();
@@ -526,20 +583,38 @@ export class RecordingDownloader {
                     arm(TRANSFER_MS, 'no end of the download');
                 }
             };
-            const collect =
-                (into: Buffer[]) =>
-                (chunk: Buffer): void => {
+            // Each stream goes straight to its raw file, opened with the first chunk, so a download never
+            // sits in memory. The library's streams are never paused: it pushes into them regardless and
+            // destroys them right after the download ends, so a paused stream would lose the end of the
+            // recording. The file stream buffers instead while the disk is slower than the HomeBase, which
+            // MAX_RECORDING_BYTES bounds.
+            const store = (source: Readable, kind: keyof RawFiles): void => {
+                let out: WriteStream | undefined;
+                source.on('data', (chunk: Buffer) => {
                     if (done) {
                         return;
                     }
                     bytes += chunk.length;
-                    if (bytes > MAX_RECORDING_BYTES) {
+                    if (bytes > maxBytes) {
                         cancelDownload();
-                        end(new Error(`the recording is larger than ${MAX_RECORDING_BYTES / 1024 / 1024} MB`));
+                        end(new Error(`the recording is larger than ${maxBytes / 1024 / 1024} MB`));
                         return;
                     }
-                    into.push(chunk);
-                };
+                    if (!out) {
+                        out = createWriteStream(raw[kind]);
+                        out.on('error', (error: Error) => {
+                            writeError ??= error;
+                            if (!done) {
+                                cancelDownload();
+                                end(error);
+                            }
+                        });
+                        files.push(out);
+                    }
+                    written[kind] += chunk.length;
+                    out.write(chunk);
+                });
+            };
             const onCommand = (
                 s: { getSerial(): string },
                 result: { command_type: number; return_code: number },
@@ -560,13 +635,15 @@ export class RecordingDownloader {
                 videoStream: Readable,
                 audioStream: Readable,
             ): void => {
-                if (d.getSerial() !== device.getSerial()) {
+                // A second start for the same camera would write into the same files.
+                if (d.getSerial() !== device.getSerial() || started) {
                     return;
                 }
+                started = true;
                 meta = metadata;
                 armTransfer();
-                videoStream.on('data', collect(video));
-                audioStream.on('data', collect(audio));
+                store(videoStream, 'video');
+                store(audioStream, 'audio');
             };
             const onFinish = (_s: unknown, d: RecordingDevice): void => {
                 if (d.getSerial() !== device.getSerial()) {
@@ -585,43 +662,23 @@ export class RecordingDownloader {
         });
     }
 
-    private async save(folder: string, serial: string, filePath: string, transfer: Transfer): Promise<string> {
-        await fs.mkdir(folder, { recursive: true });
-        const file = path.join(folder, recordingFileName(serial, filePath, (this.hooks.now ?? (() => new Date()))()));
-        const part = `${file}.part`;
-        const rawVideo = `${file}.video`;
-        const rawAudio = `${file}.audio`;
-        try {
-            await fs.writeFile(rawVideo, transfer.video);
-            if (transfer.audio.length > 0) {
-                await fs.writeFile(rawAudio, transfer.audio);
-            }
-            if (this.closed) {
-                throw new Error('the adapter is stopping');
-            }
-            await this.mux(
-                buildMuxArgs({
-                    video: rawVideo,
-                    audio: transfer.audio.length > 0 ? rawAudio : undefined,
-                    h265: transfer.meta?.videoCodec === VideoCodec.H265,
-                    fps: transfer.meta?.videoFPS,
-                    output: part,
-                }),
-            );
-            if ((await fs.stat(part)).size === 0) {
-                throw new Error('ffmpeg wrote an empty file');
-            }
-            await fs.rename(part, file);
-            return file;
-        } finally {
-            // A failed delete (a virus scanner holding the file on Windows) must not turn a saved
-            // recording into a failed one; pruneClips removes the leftover once it is 10 min old.
-            for (const leftover of [rawVideo, rawAudio, part]) {
-                await fs.rm(leftover, { force: true }).catch((error: Error) => {
-                    this.hooks.log.debug(`Cannot delete ${leftover}: ${error.message}`);
-                });
-            }
+    private async save(raw: RawFiles, part: string, file: string, transfer: Transfer): Promise<void> {
+        if (this.closed) {
+            throw new Error('the adapter is stopping');
         }
+        await this.mux(
+            buildMuxArgs({
+                video: raw.video,
+                audio: transfer.audio > 0 ? raw.audio : undefined,
+                h265: transfer.meta?.videoCodec === VideoCodec.H265,
+                fps: transfer.meta?.videoFPS,
+                output: part,
+            }),
+        );
+        if ((await fs.stat(part)).size === 0) {
+            throw new Error('ffmpeg wrote an empty file');
+        }
+        await fs.rename(part, file);
     }
 
     private mux(args: string[]): Promise<void> {
