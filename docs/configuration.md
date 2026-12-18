@@ -12,12 +12,13 @@ See below for more configuration parameters.
   | - | - |
   | Username | Your Eufy account username |
   | Password | Your Eufy account password |
-  | Polling intervall (min.) | The data is retrieved from the Eufy Cloud again every x minutes |
+  | Polling interval (min) | The data is retrieved from the Eufy Cloud again every x minutes: 1 to 1440, default 10. A value edited in the instance object is rounded to whole minutes and limited to that range; 0, a negative value or one that is no number gives the default. Both write a warning to the log. |
   | Time in seconds before event reset | Time in seconds before a motion event, person detected event, etc. is reset |
   | Alarm sound duration (sec) | Time in seconds after the triggered alarm is silenced. |
   | P2P connection type | Choose which P2P connection you prefer. |
   | Accept incoming invitations | Share invitation are automatically accepted if enabled. |
-  | Excluded devices | Serial numbers of devices and stations this instance ignores. It creates no states for them, processes none of their events, downloads none of their pictures and does not connect to them. Excluding a HomeBase excludes every device connected to it; a standalone device is its own station. States of a device that is excluded later are deleted on the next start. Useful when two ioBroker installations share one Eufy account, for example one at home and one in a motorhome on mobile data. A separate Eufy account per installation, shared only the devices it needs, has the same effect. |
+  | Battery devices that stay connected | Standalone battery devices on permanent power (power supply or solar panel), picked from a list, see "Device lists" below. Their P2P connection is not closed 30 seconds after the last command, so commands and livestreams start without reconnecting first. Drains the battery of a device that is not on permanent power. |
+  | Excluded devices | Devices and stations this instance ignores, picked from a list, see "Device lists" below. It creates no states for them, processes none of their events, downloads none of their pictures and does not connect to them. Excluding a HomeBase excludes every device connected to it; a standalone device is its own station. States of a device that is excluded later are deleted on the next start. Useful when two ioBroker installations share one Eufy account, for example one at home and one in a motorhome on mobile data. A separate Eufy account per installation, shared only the devices it needs, has the same effect. |
 
 ### Parmeter: P2P connection type
 
@@ -25,6 +26,14 @@ See below for more configuration parameters.
   | - | - |
   | Only local connection | It will only try to establish the P2P connection with the local address of the respective Eufy device. |
   | Quickest connection | It tries to establish the fastest possible P2P connection with the respective Eufy device, regardless of whether it is local or via the Eufy Cloud. |
+
+### Device lists
+
+  "Battery devices that stay connected", "Excluded devices", "Devices with a compatibility stream" and "Devices that record a clip on every detection" store serial numbers. While the instance runs, the devices are ticked in a list that shows name, model and serial number of every device the setting applies to. The instance fills that list once it has the device list from the Eufy Cloud; before that, for example while a captcha or verification code is pending, the list shows only the saved entries.
+
+  A saved serial number without a device in the list stays in it, so it can be removed: marked "(excluded)" for an excluded device, which the instance never sees, and "(not connected)" for any other, such as a device that is no longer in the account.
+
+  While the instance is stopped, the serial numbers are typed in instead: type one and press Enter. The serial number of a device is part of the object ID of each of its states: `eusec.<instance>.<station serial>.<device list>.<device serial>`.
 
 ## Livestream settings
 
@@ -53,7 +62,7 @@ See below for more configuration parameters.
   | Serve the player over https | For a visualisation opened over https: browsers block a player on plain http inside such a page. go2rtc then also serves the player over https on a port of its own, and the states `livestream` and the tab "Streams" use that URL. Plain http on the API port stays available. The certificates come from the ioBroker system settings (Certificates); Let's Encrypt collections are not offered. The host name in the URLs must match the certificate. A self-signed certificate has to be accepted once on every device by opening a player URL in its browser, otherwise the embedded player stays empty; the log then names that device once as a warning. When the certificates cannot be used, the player stays on plain http and the log says why. js-controller 7.2.3 or newer restarts the instance when a chosen certificate changes. https only encrypts the connection: the go2rtc API and player have no login, so never make their ports reachable from the internet, for example through port forwarding on the router. |
   | HTTPS port | Port of the https player, default 1985. Must differ from the other go2rtc ports. |
   | Public certificate, private key, chained certificate | The certificates for the https player. The chained certificate is optional. |
-  | Devices with a compatibility stream | Serial numbers of cameras whose livestream is re-encoded to 720p H.264 before it reaches the player, for old WebViews, kiosk tablets and hardware decoders that cannot handle the resolution the camera sends. The states `livestream` and `livestream_rtsp` of such a camera point at the transcoded stream `<serial>_compat`, the untouched stream stays available under `<serial>`. Transcoding costs CPU on the ioBroker host while the stream is watched. go2rtc gives up a compatibility stream that delivers nothing for 30 seconds, so a camera that needs more than about 20 seconds to start its livestream fails the first attempt; opening the stream again within ten seconds then works, because the livestream is still running. Without access to GitHub the adapter falls back to go2rtc 1.9.4, which gives up on a camera after 5 seconds already. |
+  | Devices with a compatibility stream | Cameras whose livestream is re-encoded to 720p H.264 before it reaches the player, for old WebViews, kiosk tablets and hardware decoders that cannot handle the resolution the camera sends. The states `livestream` and `livestream_rtsp` of such a camera point at the transcoded stream `<serial>_compat`, the untouched stream stays available under `<serial>`. Transcoding costs CPU on the ioBroker host while the stream is watched. go2rtc gives up a compatibility stream that delivers nothing for 30 seconds, so a camera that needs more than about 20 seconds to start its livestream fails the first attempt; opening the stream again within ten seconds then works, because the livestream is still running. Without access to GitHub the adapter falls back to go2rtc 1.9.4, which gives up on a camera after 5 seconds already. Picked from a list, see "Device lists" under "General settings". |
 
 ## Event clips
 
@@ -63,8 +72,8 @@ example with the telegram adapter. Clips from the livestream need go2rtc; the Ho
 described below need only ffmpeg, which comes with the adapter.
 
 - **Devices that record a clip on every detection:** the cameras that record
-  automatically on every detection (motion, person, pet, sound, ringing and more). Which detections a
-  camera reports is set in the eufy app.
+  automatically on every detection (motion, person, pet, sound, ringing and more), picked from a list,
+  see "Device lists" under "General settings". Which detections a camera reports is set in the eufy app.
 - **Clip length:** 5 to 60 seconds, default 15.
 - **Clips kept per device:** 1 to 100, default 10. Older clips are deleted.
 
@@ -96,15 +105,23 @@ streams another of its cameras, the clip is skipped and the log says so (info le
 `clip_path` changes only when a clip is complete. Example script for the telegram adapter:
 
 ```js
-on({ id: 'eusec.0.T8XXXXXXXXXXXXXX.cameras.T8YYYYYYYYYYYYYY.clip_path', change: 'ne' }, obj => {
-    if (obj.state.val) {
-        sendTo('telegram.0', 'send', { text: obj.state.val, caption: 'Motion at the front door' });
+// The clip folder of the instance; adjust it to your installation and instance number.
+const CLIPS = '/opt/iobroker/iobroker-data/eusec.0/clips/';
+
+on({ id: 'eusec.0.T8XXXXXXXXXXXXXX.cameras.T8YYYYYYYYYYYYYY.clip_path', change: 'ne', ack: true }, obj => {
+    const file = obj.state.val;
+    // Send only a clip of the adapter, never another file somebody wrote into the state
+    if (typeof file === 'string' && file.startsWith(CLIPS) && !file.includes('..')) {
+        sendTo('telegram.0', 'send', { text: file, caption: 'Motion at the front door' });
     }
 });
 ```
 
 The ID is `eusec.<instance>.<station serial>.cameras.<camera serial>.clip_path`; copy it from the
-objects view.
+objects view. The script reacts only to values the adapter wrote (`ack: true`) and sends only files
+in the clip folder: telegram sends whatever file path it gets, and `clip_path` is a state like any
+other, so a user or script with write access to it could otherwise send any file of the ioBroker
+host. On Windows the folder is written as `'C:\\ioBroker\\iobroker-data\\eusec.0\\clips\\'` in the script.
 
 ## Streams
 
