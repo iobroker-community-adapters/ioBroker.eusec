@@ -5,6 +5,7 @@
     "Password": "密码",
     "Other settings": "其他设定",
     "Polling interval (min)": "轮询间隔（分钟）",
+    "Whole minutes between 1 and 1440": "1 到 1440 之间的整数分钟",
     "Time in seconds before event reset": "事件重置之前的时间（以秒为单位）",
     "P2P connection type": "P2P连接类型",
     "Only local connection": "仅本地连接",

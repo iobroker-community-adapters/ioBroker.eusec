@@ -178,16 +178,18 @@ const POLLING_INTERVAL_MAX = 1440;
 
 /**
  * The cloud polling interval from the configuration, as whole minutes from 1 to 1440. The admin
- * page enforces this range, but the value can also be edited in the instance object.
+ * page enforces this range, but the value can also be edited in the instance object. 0 or less
+ * switched polling off in adapter 3.6.6 and older; it gets the default, like any other value
+ * that is no usable interval, and a warning.
  *
  * @param value The configured value
  * @param warn Receives a message when the value had to be changed
  * @returns The interval to use
  */
 export const pollingIntervalMinutes = (value: unknown, warn: (message: string) => void): number => {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         warn(
-            `Polling interval ${JSON.stringify(value) ?? String(value)} is not a number, using ${POLLING_INTERVAL_DEFAULT} minutes.`,
+            `Polling interval ${JSON.stringify(value) ?? String(value)} is not a number of minutes above 0, using the default of ${POLLING_INTERVAL_DEFAULT} minutes.`,
         );
         return POLLING_INTERVAL_DEFAULT;
     }

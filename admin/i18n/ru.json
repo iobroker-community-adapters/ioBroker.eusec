@@ -5,6 +5,7 @@
     "Password": "Пароль",
     "Other settings": "Другие настройки",
     "Polling interval (min)": "Интервал опроса (мин)",
+    "Whole minutes between 1 and 1440": "Целое число минут от 1 до 1440",
     "Time in seconds before event reset": "Время в секундах до сброса события",
     "P2P connection type": "Тип подключения P2P",
     "Only local connection": "Только локальное подключение",

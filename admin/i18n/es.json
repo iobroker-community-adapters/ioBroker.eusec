@@ -5,6 +5,7 @@
     "Password": "Contraseña",
     "Other settings": "Otros ajustes",
     "Polling interval (min)": "Intervalo de sondeo (min)",
+    "Whole minutes between 1 and 1440": "Minutos enteros entre 1 y 1440",
     "Time in seconds before event reset": "Tiempo en segundos antes del reinicio del evento",
     "P2P connection type": "Tipo de conexión P2P",
     "Only local connection": "Solo conexión local",

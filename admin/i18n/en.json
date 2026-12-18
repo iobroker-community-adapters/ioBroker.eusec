@@ -5,6 +5,7 @@
     "Password": "Password",
     "Other settings": "Other settings",
     "Polling interval (min)": "Polling interval (min)",
+    "Whole minutes between 1 and 1440": "Whole minutes between 1 and 1440",
     "Time in seconds before event reset": "Time in seconds before event reset",
     "P2P connection type": "P2P connection type",
     "Only local connection": "Only local connection",

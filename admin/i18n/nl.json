@@ -5,6 +5,7 @@
     "Password": "Wachtwoord",
     "Other settings": "Andere instellingen",
     "Polling interval (min)": "Polling-interval (min)",
+    "Whole minutes between 1 and 1440": "Hele minuten tussen 1 en 1440",
     "Time in seconds before event reset": "Tijd in seconden voordat de gebeurtenis wordt gereset",
     "P2P connection type": "P2P-verbindingstype",
     "Only local connection": "Alleen lokale verbinding",

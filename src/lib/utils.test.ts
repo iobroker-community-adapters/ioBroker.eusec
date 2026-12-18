@@ -650,11 +650,10 @@ describe('utils => pollingIntervalMinutes', () => {
     });
 
     it('should clamp values outside 1 to 1440 and warn', () => {
-        // 0 or less would switch polling off; above 35791 minutes the timer overflows and fires every millisecond
+        // above 35791 minutes the timer overflows and fires every millisecond
         for (const [value, expected] of [
-            [0, 1],
-            [-5, 1],
             [0.4, 1],
+            [Number.MIN_VALUE, 1],
             [1441, 1440],
             [35792, 1440],
             [Number.MAX_SAFE_INTEGER, 1440],
@@ -668,6 +667,15 @@ describe('utils => pollingIntervalMinutes', () => {
     it('should round fractions to whole minutes and warn', () => {
         expect(run(2.6).result).to.equal(3);
         expect(run(2.6).warnings).to.have.length(1);
+    });
+
+    it('should use the default of 10 minutes for 0 and negative values, not 1 minute', () => {
+        // 0 or less switched polling off in 3.6.6; the clamp made it 1 minute, ten times the default
+        for (const value of [0, -0, -0.4, -1, -5, -Number.MAX_SAFE_INTEGER]) {
+            const { result, warnings } = run(value);
+            expect(result, String(value)).to.equal(10);
+            expect(warnings, String(value)).to.have.length(1);
+        }
     });
 
     it('should use the default of 10 minutes for values that are not a finite number', () => {

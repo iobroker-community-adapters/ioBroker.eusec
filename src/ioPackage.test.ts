@@ -4,6 +4,18 @@ import { join } from 'node:path';
 
 import { CLIP_DURATION, CLIP_KEEP } from './lib/clip';
 import { DEVICE_CHOICES_COMMAND, parseDeviceChoiceRequest } from './lib/deviceChoices';
+import { pollingIntervalMinutes } from './lib/utils';
+
+/**
+ * Compiles a jsonConfig validator the way admin does: `return` is put in front unless the
+ * expression contains it anywhere.
+ *
+ * @param code The validator expression
+ */
+const compileValidator = (code: string): ((data: Record<string, unknown>) => unknown) =>
+    new Function('data', code.includes('return') ? code : `return ${code}`) as (
+        data: Record<string, unknown>,
+    ) => unknown;
 
 describe('io-package.json', () => {
     const ioPackage = JSON.parse(readFileSync(join(__dirname, '..', 'io-package.json'), 'utf-8'));
@@ -54,6 +66,19 @@ describe('io-package.json', () => {
             }
         }
     };
+
+    it('should let admin save only the polling intervals the runtime uses unchanged', () => {
+        const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const field = config.items.mainTab.items.pollingInterval;
+        expect(field).to.include({ type: 'number', min: 1, max: 1440, validatorNoSaveOnError: true });
+        expect(ioPackage.native.pollingInterval).to.equal(10);
+        const valid = compileValidator(field.validator);
+        for (const value of [-1, 0, 0.5, 1, 2.5, 10, 1440, 1441, NaN, Infinity, '10', '', null, undefined]) {
+            let warned = false;
+            pollingIntervalMinutes(value, () => (warned = true));
+            expect(!!valid({ pollingInterval: value }), String(value)).to.equal(!warned);
+        }
+    });
 
     it('should let admin pick every serial number list from the devices while the instance runs', () => {
         const config = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
