@@ -46,9 +46,28 @@ describe('deviceChoices => buildSerialOptions', () => {
 
     it('should label every device with name, model and serial, sorted by name', () => {
         expect(buildSerialOptions([garden, door], [], [])).to.deep.equal([
-            { label: 'Front door (T84A1, T84A1P1025022A63)', value: 'T84A1P1025022A63', noTranslation: true },
-            { label: 'Garden (T8134, T8134P202340790E)', value: 'T8134P202340790E', noTranslation: true },
+            { label: { en: 'Front door (T84A1, T84A1P1025022A63)' }, value: 'T84A1P1025022A63' },
+            { label: { en: 'Garden (T8134, T8134P202340790E)' }, value: 'T8134P202340790E' },
         ]);
+    });
+
+    it('should hand every label over as a text per language, never as a plain text', () => {
+        // Admin evaluates ${...} in a plain text label as JavaScript; a device name comes from the
+        // eufy cloud, for a shared device from its owner's account.
+        const name = '${_socket.sendTo("system.adapter.admin.0", "x")}';
+        const options = buildSerialOptions(
+            [
+                { serial: 'T1', name, model: '' },
+                { ...door, name: '' },
+            ],
+            ['${x}'],
+            [],
+        );
+        expect(options).to.have.length(3);
+        for (const { label } of options) {
+            expect(label).to.be.an('object').and.to.have.property('en').that.is.a('string');
+        }
+        expect(options.map(option => option.label.en)).to.include(`${name} (T1)`);
     });
 
     it('should list a device once even when it is both a station and a device', () => {
@@ -94,7 +113,7 @@ describe('deviceChoices => buildSerialOptions', () => {
 
     it('should fall back to the serial when a device has no name or model', () => {
         expect(buildSerialOptions([{ serial: 'X1', name: '', model: '' }], [], [])).to.deep.equal([
-            { label: 'X1', value: 'X1', noTranslation: true },
+            { label: { en: 'X1' }, value: 'X1' },
         ]);
     });
 });

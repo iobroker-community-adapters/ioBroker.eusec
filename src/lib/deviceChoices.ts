@@ -27,13 +27,15 @@ export interface DeviceChoice {
     model: string;
 }
 
-/** One entry of a `selectSendTo` list. */
+/**
+ * One entry of a `selectSendTo` list. The label is always a text per language, also for a device
+ * name: admin evaluates `${…}` in a plain text label as JavaScript in the admin page, and the
+ * name of a device comes from the eufy cloud, for a shared device from its owner's account.
+ * Admin shows a text per language as it is, the English one when its language is missing.
+ */
 export interface SerialOption {
-    /** A text admin shows as it is, or one per language */
-    label: string | ioBroker.Translated;
+    label: ioBroker.Translated;
     value: string;
-    /** Shown as it is: device names and serial numbers are not translation keys. */
-    noTranslation: true;
 }
 
 /** Why a saved serial number has no device in the list. */
@@ -121,9 +123,8 @@ export const buildSerialOptions = (choices: DeviceChoice[], saved: unknown, excl
     const options: SerialOption[] = [...known.values()]
         .sort((a, b) => (a.name || a.serial).localeCompare(b.name || b.serial))
         .map(({ serial, name, model }) => ({
-            label: name ? `${name} (${model ? `${model}, ` : ''}${serial})` : serial,
+            label: { en: name ? `${name} (${model ? `${model}, ` : ''}${serial})` : serial },
             value: serial,
-            noTranslation: true,
         }));
     const excludedSerials = new Set(parseSerialList(excluded));
     for (const serial of parseSerialList(saved)) {
@@ -133,7 +134,7 @@ export const buildSerialOptions = (choices: DeviceChoice[], saved: unknown, excl
             for (const [language, text] of Object.entries(status)) {
                 label[language] = `${serial} (${text})`;
             }
-            options.push({ label: label as ioBroker.Translated, value: serial, noTranslation: true });
+            options.push({ label: label as ioBroker.Translated, value: serial });
         }
     }
     return options;
