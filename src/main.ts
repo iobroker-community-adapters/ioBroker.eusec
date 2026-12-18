@@ -86,6 +86,7 @@ import {
     tlsHandshakeClient,
 } from './lib/go2rtc';
 import { removeTlsFiles, writeTlsFiles } from './lib/go2rtcTls';
+import { createLineSplitter } from './lib/lines';
 import { renderStreamOverview, type StreamInfo } from './lib/overview';
 import {
     fixedStreamingQualities,
@@ -714,31 +715,28 @@ export class euSec extends Adapter {
             this.log.info(`go2rtc: ${data}`);
         });
         go2rtc.stderr.setEncoding('utf8');
-        // A line can arrive in two chunks; the unfinished part waits for the rest.
-        let pendingLine = '';
-        go2rtc.stderr.on('data', (data: string) => {
-            const lines = (pendingLine + data).split('\n');
-            pendingLine = lines.pop() ?? '';
-            for (const line of lines.filter(line => line.trim() !== '')) {
-                const handshake = tlsHandshakeClient(line);
-                if (handshake === undefined) {
-                    this.log[this.terminating ? 'info' : 'error'](`go2rtc error: ${line}`);
-                    continue;
-                }
-                this.log.debug(`go2rtc: ${line}`);
-                if (
-                    handshake.certificateRefused &&
-                    !this.tlsRefusedClients.has(handshake.client) &&
-                    this.tlsRefusedClients.size < TLS_REFUSED_CLIENTS_MAX
-                ) {
-                    this.tlsRefusedClients.add(handshake.client);
-                    this.log.warn(
-                        `The device at ${handshake.client} does not accept the certificate of the https player. Open a player URL once in the browser of that device and accept the certificate, or choose a certificate it trusts`,
-                    );
-                }
+        const stderr = createLineSplitter(line => {
+            const handshake = tlsHandshakeClient(line);
+            if (handshake === undefined) {
+                this.log[this.terminating ? 'info' : 'error'](`go2rtc error: ${line}`);
+                return;
+            }
+            this.log.debug(`go2rtc: ${line}`);
+            if (
+                handshake.certificateRefused &&
+                !this.tlsRefusedClients.has(handshake.client) &&
+                this.tlsRefusedClients.size < TLS_REFUSED_CLIENTS_MAX
+            ) {
+                this.tlsRefusedClients.add(handshake.client);
+                this.log.warn(
+                    `The device at ${handshake.client} does not accept the certificate of the https player. Open a player URL once in the browser of that device and accept the certificate, or choose a certificate it trusts`,
+                );
             }
         });
+        go2rtc.stderr.on('data', (data: string) => stderr.push(data));
         go2rtc.on('close', exitcode => {
+            // The last line of a crash often has no line break.
+            stderr.flush();
             this.go2rtcProcess = undefined;
             if (this.terminating) {
                 this.log.info(`go2rtc terminated with exitcode ${exitcode}`);
