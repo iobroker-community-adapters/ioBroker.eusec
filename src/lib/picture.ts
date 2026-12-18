@@ -276,13 +276,18 @@ export const withQuality = function (jpeg: Buffer, quality: number): Buffer {
  * block below. The client only tries widths within 25 % of a standard size, which misses the stacked
  * picture of a dual camera (640x864, #212) and portrait pictures; this check tries half to twice the
  * width it found. Sends the picture, its size and the histogram of its RGB values for contrastQuality.
+ *
+ * The client picks every size it decodes at: at most 3200x2000 (its sizes up to 2560x1440, widths
+ * within 25 % of them, heights up to 2000). The width check keeps that area plus two rows of blocks,
+ * at most 6.6 MP, which jpeg-js decodes with 139 MB at 4:4:4; its limits are set just above that.
+ * The client's own decodes keep the limits of the client.
  */
 const DETECT_WORKER = `
 const path = require('node:path');
 const { parentPort, workerData } = require('node:worker_threads');
 const decoder = require(workerData.decoder);
 const jpegJs = require(require.resolve('jpeg-js', { paths: [path.dirname(workerData.decoder)] }));
-const decode = jpeg => jpegJs.decode(jpeg, { tolerantDecoding: true, maxResolutionInMP: 400, maxMemoryUsageInMB: 1024 });
+const decode = jpeg => jpegJs.decode(jpeg, { tolerantDecoding: true, maxResolutionInMP: 8, maxMemoryUsageInMB: 160 });
 const MCU_SIZE = { '4:2:0': [16, 16], '4:2:2': [16, 8], '4:4:4': [8, 8] };
 const fitWidth = (result, image) => {
     const [blockWidth, blockHeight] = MCU_SIZE[result.subsampling] || [];
@@ -365,25 +370,136 @@ export interface V2Picture {
 }
 
 /**
+ * Limits of the size detection (detectV2Picture).
+ *
+ * One detection at a time: it keeps a core busy for seconds to minutes (on a desktop PC up to 2 s for
+ * 288x176, 11 s for 640x864, 28 s for 1600x1200, 94 s for 2560x1440), and a HomeBase 3 hands out
+ * the picture of every camera again after any event. In parallel they would take every core of a
+ * small host and the memory of each worker at once; one after the other, a picture only comes later.
+ *
+ * Up to 16 wait, one picture per camera of a full HomeBase 3; more are left at the library's size.
+ *
+ * A detection that has not finished after 180 s is stopped: twice the time of the largest picture
+ * on a desktop PC, while the event pictures seen so far have at most 1 MP.
+ */
+export const DETECT_LIMITS = { running: 1, waiting: 16, timeoutMs: 180_000 } as const;
+
+/**
+ * Heap of a detection worker: twice what a detection needed, 40 to 48 MB from 288x176 to 2560x1440.
+ * The decoded pictures live outside the heap, in buffers jpeg-js bounds itself (see DETECT_WORKER).
+ */
+const DETECT_RESOURCE_LIMITS = { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16 };
+
+/**
+ * Runs tasks at most `running` at a time, in the order they come; at most `waiting` wait for a turn.
+ *
+ * @param running tasks that run at once
+ * @param waiting tasks that may wait
+ * @returns a function that queues a task and returns its result, or `undefined` if the queue is full
+ */
+export const createTaskQueue = function <T>(
+    running: number,
+    waiting: number,
+): (task: () => Promise<T>) => Promise<T> | undefined {
+    let active = 0;
+    const queue: (() => void)[] = [];
+    return task => {
+        if (active >= running && queue.length >= waiting) {
+            return undefined;
+        }
+        return new Promise<T>((resolve, reject) => {
+            const start = (): void => {
+                active++;
+                void Promise.resolve()
+                    .then(task)
+                    .then(resolve, reject)
+                    .finally(() => {
+                        active--;
+                        queue.shift()?.();
+                    });
+            };
+            if (active < running) {
+                start();
+            } else {
+                queue.push(start);
+            }
+        });
+    };
+};
+
+/**
+ * Runs the size detection of one picture in a worker (see DETECT_WORKER).
+ *
+ * @param data picture data with the plain JPEG scan of a `v2_eufysecurity` picture
+ * @param timeoutMs time after which the worker is stopped
+ * @param skipped called with the reason when the detection fails for another reason than an
+ *   undetectable picture
+ * @returns the rebuilt picture, or `undefined` if the size could not be detected
+ */
+export const runDetection = function (
+    data: Buffer,
+    timeoutMs: number,
+    skipped?: (reason: string) => void,
+): Promise<V2Picture | undefined> {
+    return new Promise(resolve => {
+        let worker: Worker;
+        try {
+            worker = new Worker(DETECT_WORKER, {
+                eval: true,
+                workerData: { decoder: V2_DECODER, data },
+                resourceLimits: DETECT_RESOURCE_LIMITS,
+            });
+        } catch (error) {
+            skipped?.((error as Error).message);
+            resolve(undefined);
+            return;
+        }
+        // A running detection must not keep the adapter from stopping.
+        worker.unref();
+        const timer = setTimeout(() => {
+            skipped?.(`it did not finish within ${timeoutMs / 1000} s`);
+            void worker.terminate();
+            resolve(undefined);
+        }, timeoutMs);
+        timer.unref();
+        const finish = (result: V2Picture | undefined): void => {
+            clearTimeout(timer);
+            resolve(result);
+        };
+        worker.once('message', (result: (Omit<V2Picture, 'jpeg'> & { jpeg: Uint8Array }) | null) =>
+            finish(result ? { ...result, jpeg: Buffer.from(result.jpeg) } : undefined),
+        );
+        worker.once('error', error => {
+            skipped?.(error.message);
+            finish(undefined);
+        });
+        worker.once('exit', () => finish(undefined));
+    });
+};
+
+const detectQueue = createTaskQueue<V2Picture | undefined>(DETECT_LIMITS.running, DETECT_LIMITS.waiting);
+
+/**
  * Finds the real size of a `v2_eufysecurity` picture, or of one the client rebuilt at another size,
  * with the client's size detection and a check of the width it found (see DETECT_WORKER). The
  * detection decodes the picture at up to a hundred sizes and takes seconds, so it runs in a worker:
- * streams and events go on meanwhile.
+ * streams and events go on meanwhile. Detections queue within DETECT_LIMITS.
  *
  * @param data picture data with the plain JPEG scan of a `v2_eufysecurity` picture
+ * @param skipped called with the reason when the detection is skipped or fails for another reason
+ *   than an undetectable picture: a full queue, the time limit, a worker error
  * @returns the rebuilt picture, or `undefined` if the size could not be detected
  */
-export const detectV2Picture = function (data: Buffer): Promise<V2Picture | undefined> {
-    return new Promise(resolve => {
-        const worker = new Worker(DETECT_WORKER, { eval: true, workerData: { decoder: V2_DECODER, data } });
-        // A running detection must not keep the adapter from stopping.
-        worker.unref();
-        worker.once('message', (result: (Omit<V2Picture, 'jpeg'> & { jpeg: Uint8Array }) | null) =>
-            resolve(result ? { ...result, jpeg: Buffer.from(result.jpeg) } : undefined),
-        );
-        worker.once('error', () => resolve(undefined));
-        worker.once('exit', () => resolve(undefined));
-    });
+export const detectV2Picture = function (
+    data: Buffer,
+    skipped?: (reason: string) => void,
+): Promise<V2Picture | undefined> {
+    const result = detectQueue(() => runDetection(data, DETECT_LIMITS.timeoutMs, skipped));
+    if (!result) {
+        skipped?.(`${DETECT_LIMITS.waiting} other pictures wait for it already`);
+        return Promise.resolve(undefined);
+    }
+    return result;
 };
 
 /**
@@ -394,9 +510,13 @@ export const detectV2Picture = function (data: Buffer): Promise<V2Picture | unde
  * into 104..156, so the quality is estimated from the picture (contrastQuality) and its tables put in.
  *
  * @param data picture data the client rebuilt at 288x176
+ * @param skipped see detectV2Picture
  * @returns the rebuilt picture, or `undefined` if the size could not be detected
  */
-export const redecodeV2Picture = async function (data: Buffer): Promise<Buffer | undefined> {
-    const picture = await detectV2Picture(data);
+export const redecodeV2Picture = async function (
+    data: Buffer,
+    skipped?: (reason: string) => void,
+): Promise<Buffer | undefined> {
+    const picture = await detectV2Picture(data, skipped);
     return picture ? withQuality(picture.jpeg, contrastQuality(picture.histogram)) : undefined;
 };

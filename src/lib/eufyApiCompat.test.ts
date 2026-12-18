@@ -32,6 +32,7 @@ import {
     substituteDeviceTypes,
     watchPushConnection,
 } from './eufyApiCompat';
+import { DETECT_LIMITS } from './picture';
 import { buildV2Picture, jpegGeometry } from './picture.test';
 
 describe('eufyApiCompat => parseSerialList', () => {
@@ -924,6 +925,25 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         it('should say only once that it corrected the size', async () => {
             await utils.decodeImageAsync('DID', buildV2Picture(720, 1280).blob);
             expect(widthMessages()).to.have.length(1);
+        });
+
+        it('should leave pictures beyond the waiting ones to the library and say so once', async () => {
+            const skipMessages = (): string[] => messages.filter(message => message.includes('skipped the size'));
+            // Without a plain scan each detection fails at once, so the queue moves fast.
+            const blob = Buffer.from('v2_eufysecurity:T8214P0000000000:0123456789:garbage', 'latin1');
+            const burst = (): Promise<Buffer[]> =>
+                Promise.all(
+                    Array.from({ length: DETECT_LIMITS.running + DETECT_LIMITS.waiting + 2 }, () =>
+                        utils.decodeImageAsync('DID', blob),
+                    ),
+                );
+            expect(await burst()).to.deep.equal(
+                new Array(DETECT_LIMITS.running + DETECT_LIMITS.waiting + 2).fill(blob),
+            );
+            expect(skipMessages()).to.have.length(1);
+            expect(skipMessages()[0]).to.include(`${DETECT_LIMITS.waiting} other pictures wait for it already`);
+            await burst();
+            expect(skipMessages()).to.have.length(1);
         });
     });
 

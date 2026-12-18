@@ -4,12 +4,16 @@ import jpegJs from 'jpeg-js';
 import { CommandName, PropertyName, type Picture, type PropertyValue } from 'eufy-security-client';
 
 import {
+    DETECT_LIMITS,
     contrastQuality,
+    createTaskQueue,
     describePictureData,
+    detectV2Picture,
     getPictureExtension,
     isFixedSizeV2Picture,
     isStoredPicture,
     redecodeV2Picture,
+    runDetection,
     schedulePictureOverP2P,
     withQuality,
 } from './picture';
@@ -437,5 +441,116 @@ describe('picture => redecodeV2Picture contrast', function () {
         const { rebuiltAt288x176 } = buildV2Picture(400, 304);
         const rebuilt = await redecodeV2Picture(rebuiltAt288x176);
         expect(rebuilt!.subarray(25, 158).equals(rebuiltAt288x176.subarray(25, 158))).to.equal(true);
+    });
+});
+
+/** A task that only settles when the test says so. */
+const deferred = (): { task: () => Promise<number>; started: boolean; settle: (value: number | Error) => void } => {
+    let settle: (value: number | Error) => void = () => undefined;
+    const handle = {
+        started: false,
+        task: (): Promise<number> => {
+            handle.started = true;
+            return new Promise<number>((resolve, reject) => {
+                settle = value => (value instanceof Error ? reject(value) : resolve(value));
+            });
+        },
+        settle: (value: number | Error): void => settle(value),
+    };
+    return handle;
+};
+
+/** Lets the promise callbacks of the queue run. */
+const ticks = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
+describe('picture => createTaskQueue', () => {
+    it('should run one task at a time, in the order they came', async () => {
+        const queue = createTaskQueue<number>(1, 5);
+        const [a, b, c] = [deferred(), deferred(), deferred()];
+        const results = [a, b, c].map(t => queue(t.task)!);
+        await ticks();
+        expect([a.started, b.started, c.started]).to.deep.equal([true, false, false]);
+        a.settle(1);
+        await ticks();
+        expect([b.started, c.started]).to.deep.equal([true, false]);
+        b.settle(2);
+        await ticks();
+        expect(c.started).to.equal(true);
+        c.settle(3);
+        expect(await Promise.all(results)).to.deep.equal([1, 2, 3]);
+    });
+
+    it('should run up to the given number of tasks at once', async () => {
+        const queue = createTaskQueue<number>(2, 5);
+        const [a, b, c] = [deferred(), deferred(), deferred()];
+        for (const t of [a, b, c]) {
+            void queue(t.task);
+        }
+        await ticks();
+        expect([a.started, b.started, c.started]).to.deep.equal([true, true, false]);
+        b.settle(2);
+        await ticks();
+        expect(c.started).to.equal(true);
+    });
+
+    it('should let exactly the given number of tasks wait and refuse one more', async () => {
+        const queue = createTaskQueue<number>(1, 2);
+        const running = deferred();
+        void queue(running.task);
+        expect(queue(deferred().task), 'first waiting').to.be.instanceOf(Promise);
+        expect(queue(deferred().task), 'second waiting').to.be.instanceOf(Promise);
+        expect(queue(deferred().task), 'one beyond').to.equal(undefined);
+        await ticks();
+        running.settle(1);
+        await ticks();
+        expect(queue(deferred().task), 'a place is free again').to.be.instanceOf(Promise);
+    });
+
+    it('should go on after a task that fails or throws', async () => {
+        const queue = createTaskQueue<number>(1, 0);
+        const failing = deferred();
+        const failed = queue(failing.task);
+        await ticks();
+        failing.settle(new Error('broken'));
+        let error: unknown;
+        await failed?.catch((e: unknown) => (error = e));
+        expect((error as Error).message).to.equal('broken');
+        const thrown = queue(() => {
+            throw new Error('at once');
+        });
+        expect(await thrown?.catch((e: Error) => e.message)).to.equal('at once');
+        expect(await queue(() => Promise.resolve(7))).to.equal(7);
+    });
+});
+
+describe('picture => detection limits', function () {
+    // Each detection starts a worker.
+    this.timeout(60000);
+
+    it('should stop a detection at its time limit and say why', async () => {
+        const reasons: string[] = [];
+        const { rebuiltAt288x176 } = buildV2Picture(288, 176);
+        expect(await runDetection(rebuiltAt288x176, 1, reason => reasons.push(reason))).to.equal(undefined);
+        expect(reasons).to.deep.equal(['it did not finish within 0.001 s']);
+    });
+
+    it('should detect a picture within its time limit without a reason', async () => {
+        const reasons: string[] = [];
+        const picture = await runDetection(buildV2Picture(288, 176).rebuiltAt288x176, 60_000, reason =>
+            reasons.push(reason),
+        );
+        expect([picture?.width, picture?.height]).to.deep.equal([288, 176]);
+        expect(reasons).to.deep.equal([]);
+    });
+
+    it('should leave a picture beyond the waiting ones undetected and say why', async () => {
+        // A picture without a plain scan fails at once, so the queue moves fast.
+        const reasons: string[] = [];
+        const results = Array.from({ length: DETECT_LIMITS.running + DETECT_LIMITS.waiting + 1 }, () =>
+            detectV2Picture(Buffer.from('no scan'), reason => reasons.push(reason)),
+        );
+        expect(reasons).to.deep.equal([`${DETECT_LIMITS.waiting} other pictures wait for it already`]);
+        expect(await Promise.all(results)).to.deep.equal(results.map(() => undefined));
+        expect(reasons, 'none of the others').to.have.length(1);
     });
 });

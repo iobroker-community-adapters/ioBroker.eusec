@@ -262,7 +262,9 @@
  * blocks (#212). Portrait pictures fail the same way. The shim runs the detection in a worker, where
  * `detectV2Picture()` checks the width against half to twice the detected one; that also keeps the
  * seconds of trial decoding off the adapter's main thread. Shim 9 uses the same function for P2P
- * pictures.
+ * pictures. The detections run one at a time with a time limit (`DETECT_LIMITS` in picture.ts): a
+ * HomeBase 3 hands out the picture of every camera again after any event. A picture whose detection
+ * is skipped keeps the size the library gives it; the first skip is logged.
  *
  * Remove this shim once the library finds the width of such pictures itself; development has ended,
  * so most likely never.
@@ -763,6 +765,17 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
         return true;
     };
 
+    // Shims 9 and 13 report the first size detection that was skipped (queue full, time limit, worker error).
+    let reportedSkippedDetection = false;
+    const skippedDetection = (reason: string): void => {
+        if (!reportedSkippedDetection) {
+            reportedSkippedDetection = true;
+            log(
+                `The adapter skipped the size detection of an event picture: ${reason}. Such a picture keeps the size the library gives it; further skips are not logged.`,
+            );
+        }
+    };
+
     // 9. Rebuild a P2P event picture at its real size instead of the library's fixed 288x176.
     // The handler is private in the typings; the library calls it through `this` on every download.
     const client = EufySecurity.prototype as unknown as {
@@ -776,7 +789,7 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
             originalOnStationImageDownload.call(this, station, file, image);
             return;
         }
-        void redecodeV2Picture(image).then(rebuilt => {
+        void redecodeV2Picture(image, skippedDetection).then(rebuilt => {
             if (rebuilt && !reportedFixedSizePicture) {
                 reportedFixedSizePicture = true;
                 log(
@@ -865,7 +878,7 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
     let reportedPictureSize = false;
 
     v2Decoder.decodeV2ImageAuto = async function (data: Buffer): Promise<object | null> {
-        const picture = await detectV2Picture(data);
+        const picture = await detectV2Picture(data, skippedDetection);
         if (!picture) {
             return null;
         }
