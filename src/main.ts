@@ -103,6 +103,8 @@ import {
     fetchStreamCounts,
     isClipTrigger,
     normalizeClipConfig,
+    pruneAllClips,
+    removeClipFolder,
     type ClipConfig,
     type LivestreamStart,
 } from './lib/clip';
@@ -416,6 +418,9 @@ export class euSec extends Adapter {
                 duration: this.config.clipDuration,
                 keep: this.config.clipKeep,
             });
+            await pruneAllClips(path.join(getAbsoluteInstanceDataDir(this), 'clips'), this.clipConfig.keep, message =>
+                this.logger.debug(message),
+            );
             applyEufyApiCompatibility(
                 message => this.logger.info(message),
                 message => this.logger.warn(message),
@@ -1444,6 +1449,7 @@ export class euSec extends Adapter {
         ).catch(error => {
             this.logger.error(`Error deleting fs contents of removed device`, error);
         });
+        void removeClipFolder(path.join(getAbsoluteInstanceDataDir(this), 'clips'), device.getSerial(), this.logger);
     }
 
     private async onStationAdded(station: Station): Promise<void> {

@@ -22,7 +22,9 @@ import {
     fetchStreamCounts,
     isClipTrigger,
     normalizeClipConfig,
+    pruneAllClips,
     pruneClips,
+    removeClipFolder,
     selectClipsToDelete,
     isSafeSerial,
     LEFTOVER_AGE_MS,
@@ -1393,6 +1395,107 @@ describe('clip => ClipRecorder in push mode', () => {
         await result;
         expect(h.calls).to.deep.equal([]);
         expect(counted).to.equal(0);
+    });
+});
+
+describe('clip => pruneAllClips and removeClipFolder', () => {
+    let root: string;
+    let dir: string;
+    let outside: string;
+    const clips = (serial: string): string[] => [
+        `${serial}_20261209-070001.mp4`,
+        `${serial}_20261209-070002.mp4`,
+        `${serial}_20261209-070003.mp4`,
+    ];
+    const fill = async (folder: string, names: string[]): Promise<void> => {
+        await fs.mkdir(folder, { recursive: true });
+        for (const name of names) {
+            await fs.writeFile(path.join(folder, name), 'x');
+        }
+    };
+    /** A link to a folder; a junction on Windows, which needs no extra rights there. */
+    const link = (target: string, at: string): Promise<void> => fs.symlink(target, at, 'junction');
+
+    beforeEach(async () => {
+        root = await fs.mkdtemp(path.join(os.tmpdir(), 'eusec-clips-'));
+        dir = path.join(root, 'clips');
+        outside = path.join(root, 'outside');
+        await fs.mkdir(dir);
+        await fill(outside, clips('L'));
+    });
+    afterEach(async () => {
+        await fs.rm(root, { recursive: true, force: true });
+    });
+
+    it('should apply the keep setting to the folder of every device, also one no longer listed', async () => {
+        await fill(path.join(dir, 'A'), clips('A'));
+        await fill(path.join(dir, 'GONE'), clips('GONE'));
+        await pruneAllClips(dir, 1, () => undefined);
+        expect(await fs.readdir(path.join(dir, 'A'))).to.deep.equal(['A_20261209-070003.mp4']);
+        expect(await fs.readdir(path.join(dir, 'GONE'))).to.deep.equal(['GONE_20261209-070003.mp4']);
+    });
+
+    it('should leave folders and files alone that are not named like a serial number or a clip', async () => {
+        await fill(path.join(dir, 'not-a-serial'), clips('not-a-serial'));
+        await fill(path.join(dir, 'A'.repeat(33)), clips('A'.repeat(33)));
+        await fill(path.join(dir, 'B'), [...clips('OTHER'), 'notes.txt']);
+        await fs.writeFile(path.join(dir, 'C'), 'a file, not a folder');
+        await pruneAllClips(dir, 1, () => undefined);
+        expect(await fs.readdir(path.join(dir, 'not-a-serial'))).to.have.length(3);
+        expect(await fs.readdir(path.join(dir, 'A'.repeat(33)))).to.have.length(3);
+        expect(await fs.readdir(path.join(dir, 'B'))).to.have.length(4);
+        expect(await fs.readFile(path.join(dir, 'C'), 'utf8')).to.equal('a file, not a folder');
+    });
+
+    it('should not follow a link named like a serial number', async () => {
+        await link(outside, path.join(dir, 'L'));
+        await pruneAllClips(dir, 1, () => undefined);
+        expect((await fs.readdir(outside)).sort()).to.deep.equal(clips('L'));
+    });
+
+    it('should do nothing without a clip folder and log other read errors at debug level', async () => {
+        const debug: string[] = [];
+        await pruneAllClips(path.join(root, 'missing'), 1, message => debug.push(message));
+        expect(debug).to.deep.equal([]);
+        await fs.writeFile(path.join(root, 'file'), 'x');
+        await pruneAllClips(path.join(root, 'file'), 1, message => debug.push(message));
+        expect(debug).to.have.length(1);
+        expect(debug[0]).to.include('Cannot clean up the clips');
+    });
+
+    it('should delete the clip folder of a removed device and nothing else', async () => {
+        await fill(path.join(dir, 'A'), clips('A'));
+        await fill(path.join(dir, 'B'), clips('B'));
+        const debug: string[] = [];
+        const warn: string[] = [];
+        const log = { debug: (m: string) => debug.push(m), warn: (m: string) => warn.push(m) };
+        await removeClipFolder(dir, 'A', log);
+        expect(await fs.readdir(dir)).to.deep.equal(['B']);
+        // A device that never had a clip has no folder: no message either.
+        await removeClipFolder(dir, 'NOCLIPS', log);
+        expect(debug).to.deep.equal([]);
+        expect(warn).to.deep.equal([]);
+    });
+
+    it('should refuse a serial number that is not one, without deleting anything', async () => {
+        await fill(path.join(dir, 'A'), clips('A'));
+        const debug: string[] = [];
+        const values = ['', '.', '..', '../outside', 'A/..', 'A'.repeat(33), undefined, null, 42];
+        for (const serial of values) {
+            await removeClipFolder(dir, serial, { debug: m => debug.push(m), warn: () => undefined });
+        }
+        expect(debug).to.have.length(values.length);
+        expect(await fs.readdir(dir)).to.deep.equal(['A']);
+        expect((await fs.readdir(outside)).sort()).to.deep.equal(clips('L'));
+    });
+
+    it('should remove a link named like the serial number, not what it points to', async () => {
+        await link(outside, path.join(dir, 'L'));
+        const warn: string[] = [];
+        await removeClipFolder(dir, 'L', { debug: () => undefined, warn: m => warn.push(m) });
+        expect(warn).to.deep.equal([]);
+        expect(await fs.readdir(dir)).to.deep.equal([]);
+        expect((await fs.readdir(outside)).sort()).to.deep.equal(clips('L'));
     });
 });
 

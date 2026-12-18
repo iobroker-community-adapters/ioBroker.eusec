@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn } from 'node:child_process';
+import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_OPTIONS } from './ondemand';
@@ -187,6 +188,60 @@ export const pruneClips = async (
         }
     } catch (error) {
         debug(`Cannot clean up the clips of device ${serial}: ${(error as Error).message}`);
+    }
+};
+
+/**
+ * Applies the keep setting to the clip folder of every device, run at start: a lowered setting
+ * otherwise applied only at a device's next clip, and never to a device no longer listed. Only
+ * folders named like a serial number are looked into, only files named like a clip of that device
+ * are deleted (see pruneClips), and a symbolic link is never followed.
+ *
+ * @param dir Folder that holds one sub folder of clips per device
+ * @param keep Number of clips to keep per device
+ * @param debug Debug logger
+ */
+export const pruneAllClips = async (dir: string, keep: number, debug: (message: string) => void): Promise<void> => {
+    let entries: Dirent[];
+    try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            debug(`Cannot clean up the clips: ${(error as Error).message}`);
+        }
+        return;
+    }
+    for (const entry of entries) {
+        // isDirectory() is false for a link: the entry comes from readdir, which does not follow it.
+        if (entry.isDirectory() && isSafeSerial(entry.name)) {
+            await pruneClips(path.join(dir, entry.name), entry.name, keep, debug);
+        }
+    }
+};
+
+/**
+ * Deletes the clip folder of a device that was removed from the account. Never throws.
+ *
+ * @param dir Folder that holds one sub folder of clips per device
+ * @param serial Serial number of the removed device; nothing is deleted unless it is a safe one
+ * @param log Logger
+ * @param log.debug Debug logger
+ * @param log.warn Warning logger
+ */
+export const removeClipFolder = async (
+    dir: string,
+    serial: unknown,
+    log: { debug: (message: string) => void; warn: (message: string) => void },
+): Promise<void> => {
+    if (!isSafeSerial(serial)) {
+        log.debug(`No clip folder removed for device "${String(serial)}": not a valid serial number`);
+        return;
+    }
+    try {
+        // rm removes a link itself, not what it points to.
+        await fs.rm(path.join(dir, serial), { recursive: true, force: true });
+    } catch (error) {
+        log.warn(`Cannot delete the clips of removed device ${serial}: ${(error as Error).message}`);
     }
 };
 
