@@ -2,6 +2,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createLineSplitter } from './lines';
 import { DEFAULT_OPTIONS } from './ondemand';
 
 /**
@@ -370,19 +371,11 @@ export const runFfmpeg = (input: {
         const child = input.spawn(input.ffmpeg, input.args);
         processes.add(child);
         let lastLine = '';
-        let pending = '';
+        // A line can arrive in several chunks; the splitter keeps the unfinished part so the warning gets the whole line.
+        const stderr = createLineSplitter(line => (lastLine = line));
         let timedOut = false;
         let settled = false;
-        child.stderr?.on('data', (chunk: Buffer) => {
-            // A line can arrive in several chunks; keep the unfinished part so the warning gets the whole line.
-            const lines = (pending + chunk.toString()).split(/\r?\n/);
-            pending = lines.pop() ?? '';
-            for (const line of lines) {
-                if (line.trim() !== '') {
-                    lastLine = line;
-                }
-            }
-        });
+        child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk.toString()));
         // The hard limit, and after it the kill timer.
         const timers: unknown[] = [];
         const done = (error?: Error): void => {
@@ -416,7 +409,8 @@ export const runFfmpeg = (input: {
         child.on('error', error => done(error));
         // 'close', not 'exit': only 'close' guarantees that stderr is drained, so lastLine is complete.
         child.on('close', (code, signal) => {
-            const last = pending.trim() === '' ? lastLine : pending.trim();
+            stderr.flush();
+            const last = lastLine.trim();
             if (code === 0 && !timedOut && !input.isClosed()) {
                 done();
             } else if (timedOut) {
