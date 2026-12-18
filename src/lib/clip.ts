@@ -250,6 +250,9 @@ export const KILL_GRACE_MS = 5000;
 export const CLIP_START_MARGIN_S = 3;
 /** Time for go2rtc to drop ffmpeg from its consumers before the recorder asks who still watches. */
 export const CONSUMER_SETTLE_MS = 1000;
+/** How often and how far apart the recorder asks again while go2rtc still lists a consumer. */
+export const CONSUMER_RECHECKS = 5;
+export const CONSUMER_RECHECK_MS = 5000;
 
 export interface ClipProcess {
     readonly stderr: NodeJS.ReadableStream | null;
@@ -412,6 +415,8 @@ export class ClipRecorder {
      */
     private readonly stations = new Map<string, string>();
     private readonly processes = new Set<ClipProcess>();
+    /** Pending delays and how to end them early, for close(). */
+    private readonly delays = new Map<unknown, () => void>();
     private closed = false;
 
     public constructor(
@@ -449,6 +454,12 @@ export class ClipRecorder {
         for (const child of this.processes) {
             child.kill('SIGTERM');
         }
+        // A waiting clip goes on at once and finds the recorder closed.
+        for (const [timer, resolve] of this.delays) {
+            this.clearTimer(timer);
+            resolve();
+        }
+        this.delays.clear();
     }
 
     private setTimer(callback: () => void, ms: number): unknown {
@@ -460,7 +471,13 @@ export class ClipRecorder {
     }
 
     private delay(ms: number): Promise<void> {
-        return new Promise(resolve => this.setTimer(resolve, ms));
+        return new Promise(resolve => {
+            const timer = this.setTimer(() => {
+                this.delays.delete(timer);
+                resolve();
+            }, ms);
+            this.delays.set(timer, resolve);
+        });
     }
 
     private async run(serial: string, reason: string): Promise<string | undefined> {
@@ -589,29 +606,43 @@ export class ClipRecorder {
     }
 
     /**
-     * Stops a livestream the clip started, unless go2rtc still lists a consumer. When go2rtc does
-     * not answer, the livestream is left to its maximum duration.
-     * Known limit: after a clip of the compatibility stream, go2rtc's transcoding ffmpeg can still be
-     * listed for a moment, and the livestream then runs until maxLivestreamDuration.
+     * Stops a livestream the clip started, unless go2rtc still lists a consumer. Push mode has no idle
+     * stop, and with an unlimited maximum duration a livestream left running would run for good.
+     *
+     * A consumer still listed is asked about again a few times: after a clip of the compatibility
+     * stream go2rtc's transcoding ffmpeg stays a consumer of the device stream until go2rtc has ended
+     * it. It is not told apart from a viewer (go2rtc's counts do not say who a consumer is), the
+     * re-checks outlast its end. When go2rtc does not answer, the livestream is stopped: in push mode
+     * every viewer watches through go2rtc, so nobody can be watching.
+     * Known limit: a consumer that stays longer than the re-checks keeps the livestream running.
      *
      * @param serial Serial number of the device
      */
     private async stopIfUnwatched(serial: string): Promise<void> {
-        await this.delay(CONSUMER_SETTLE_MS);
-        if (this.closed) {
-            return;
-        }
         const names = [...new Set([serial, this.hooks.streamName(serial)])];
-        try {
-            const counts = await this.hooks.streamCounts(names);
-            if (names.some(name => (counts[name]?.consumers ?? 0) > 0)) {
+        for (let check = 0; ; check++) {
+            await this.delay(check === 0 ? CONSUMER_SETTLE_MS : CONSUMER_RECHECK_MS);
+            if (this.closed) {
+                return;
+            }
+            let counts: Record<string, StreamCounts>;
+            try {
+                counts = await this.hooks.streamCounts(names);
+            } catch (error) {
+                this.hooks.log.debug(
+                    `go2rtc did not tell who watches device ${serial} (${(error as Error).message}), stopping the livestream of the clip`,
+                );
+                break;
+            }
+            if (!names.some(name => (counts[name]?.consumers ?? 0) > 0)) {
+                break;
+            }
+            if (check === CONSUMER_RECHECKS) {
                 this.hooks.log.debug(`Livestream of device ${serial} is still watched, left running after the clip`);
                 return;
             }
-        } catch (error) {
-            this.hooks.log.debug(
-                `go2rtc did not tell who watches device ${serial} (${(error as Error).message}), livestream left running`,
-            );
+        }
+        if (this.closed) {
             return;
         }
         // The livestream may have ended already, e.g. at its maximum duration: nothing to stop, nothing to log.

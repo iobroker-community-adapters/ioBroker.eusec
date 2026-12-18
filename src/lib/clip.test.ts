@@ -11,6 +11,8 @@ import {
     CLIP_KEEP,
     CLIP_START_MARGIN_S,
     ClipRecorder,
+    CONSUMER_RECHECK_MS,
+    CONSUMER_RECHECKS,
     CONSUMER_SETTLE_MS,
     HARD_LIMIT_EXTRA_MS,
     KILL_GRACE_MS,
@@ -807,8 +809,9 @@ describe('clip => ClipRecorder in push mode', () => {
         expect(h.calls).to.deep.equal(['stop']);
     });
 
-    it('should leave a livestream it started running while somebody else watches it', async () => {
+    it('should leave a livestream it started running while somebody else still watches it after every re-check', async () => {
         let streaming = false;
+        let asked = 0;
         const h = await makeHarness(
             { onDemand: false },
             {
@@ -818,12 +821,14 @@ describe('clip => ClipRecorder in push mode', () => {
                     streaming = true;
                     return Promise.resolve('started');
                 },
-                streamCounts: names =>
-                    Promise.resolve(
+                streamCounts: names => {
+                    asked++;
+                    return Promise.resolve(
                         Object.fromEntries(
                             names.map(name => [name, { producers: 1, consumers: name.endsWith('_compat') ? 1 : 0 }]),
                         ),
-                    ),
+                    );
+                },
             },
         );
         const result = h.recorder.record(serial, 'x');
@@ -831,12 +836,61 @@ describe('clip => ClipRecorder in push mode', () => {
         expect(h.spawned[0].args).to.include('http://127.0.0.1:1984/api/stream.mp4?src=S_compat');
         await h.spawned[0].succeed();
         await until(() => h.published.length === 1);
+        const before = asked;
+        const at = h.clock.now;
         await settle(h.clock, result);
         await result;
         expect(h.calls.filter(call => call.startsWith('stop'))).to.deep.equal([]);
+        expect(asked - before).to.equal(1 + CONSUMER_RECHECKS);
+        expect(h.clock.now - at).to.equal(CONSUMER_SETTLE_MS + CONSUMER_RECHECKS * CONSUMER_RECHECK_MS);
+        expect(h.debugs).to.include(`Livestream of device ${serial} is still watched, left running after the clip`);
     });
 
-    it('should leave a livestream it started running when go2rtc does not answer the check', async () => {
+    it('should stop a livestream it started once the last consumer is gone at the last re-check', async () => {
+        // Boundary: a consumer listed until the last re-check, e.g. go2rtc's transcoding ffmpeg of
+        // the compatibility stream, which consumes the device stream until go2rtc has ended it.
+        let streaming = false;
+        let asked = 0;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                streamName: name => `${name}_compat`,
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve('started');
+                },
+                stopLivestream: name => {
+                    h.calls.push(`stop ${name}`);
+                    return Promise.resolve();
+                },
+                streamCounts: names => {
+                    asked++;
+                    // The first ask is the producer wait; then the settle check and the re-checks.
+                    const transcoder = asked <= 1 + CONSUMER_RECHECKS ? 1 : 0;
+                    return Promise.resolve(
+                        Object.fromEntries(
+                            names.map(name => [name, { producers: 1, consumers: name === serial ? transcoder : 0 }]),
+                        ),
+                    );
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await until(() => h.published.length === 1);
+        const at = h.clock.now;
+        await settle(h.clock, result);
+        expect(await result).to.not.equal(undefined);
+        expect(h.calls).to.deep.equal([`stop ${serial}`]);
+        expect(asked).to.equal(2 + CONSUMER_RECHECKS);
+        expect(h.clock.now - at).to.equal(CONSUMER_SETTLE_MS + CONSUMER_RECHECKS * CONSUMER_RECHECK_MS);
+        expect(h.warnings).to.deep.equal([]);
+    });
+
+    it('should stop a livestream it started when go2rtc does not answer the check', async () => {
+        // In push mode every viewer watches through go2rtc: without go2rtc nobody can be watching.
         let streaming = false;
         let answering = true;
         const h = await makeHarness(
@@ -858,7 +912,60 @@ describe('clip => ClipRecorder in push mode', () => {
         await until(() => h.published.length === 1);
         await settle(h.clock, result);
         await result;
-        expect(h.calls.filter(call => call.startsWith('stop'))).to.deep.equal([]);
+        expect(h.calls).to.deep.equal([`stop ${serial}`]);
+        expect(h.warnings).to.deep.equal([]);
+    });
+
+    it('should stop a livestream it started when go2rtc stops answering during the re-checks', async () => {
+        let streaming = false;
+        let asked = 0;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve('started');
+                },
+                streamCounts: names => {
+                    asked++;
+                    return asked <= 2 ? Promise.resolve(counts(names, 1, 1)) : Promise.reject(new Error('timeout'));
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await settle(h.clock, result);
+        await result;
+        expect(asked).to.equal(3);
+        expect(h.calls).to.deep.equal([`stop ${serial}`]);
+    });
+
+    it('should end its re-checks on close without stopping the livestream', async () => {
+        let streaming = false;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve('started');
+                },
+                streamCounts: names => Promise.resolve(counts(names, 1, 1)),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await until(() => h.published.length === 1);
+        await until(() => h.clock.pending === 1);
+        await h.clock.advanceToNext();
+        await until(() => h.clock.pending === 1);
+        h.recorder.close();
+        expect(h.clock.pending).to.equal(0);
+        expect(await result).to.not.equal(undefined);
+        expect(h.calls).to.deep.equal([]);
     });
 
     it('should not stop a livestream somebody else started', async () => {
