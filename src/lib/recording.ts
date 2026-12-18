@@ -463,12 +463,17 @@ export class RecordingDownloader {
             }
             await this.save(raw, part, file, transfer);
             const seconds = await readMp4Duration(file);
-            await hooks.publish(serial, file);
-            hooks.log.info(
-                `Recording of device ${serial} saved to ${file} (${
-                    seconds === undefined ? 'length unknown' : `${Math.round(seconds)} s long`
-                }, fetched ${Math.round(waited / 1000)} s after the event)`,
-            );
+            const saved = `Recording of device ${serial} saved to ${file} (${
+                seconds === undefined ? 'length unknown' : `${Math.round(seconds)} s long`
+            }, fetched ${Math.round(waited / 1000)} s after the event)`;
+            // The file is saved at this point: a failed publish is no failed recording, and the
+            // pruning below still has to run.
+            try {
+                await hooks.publish(serial, file);
+                hooks.log.info(saved);
+            } catch (error) {
+                hooks.log.warn(`${saved}, but clip_path was not written: ${(error as Error).message}`);
+            }
             await pruneClips(
                 folder,
                 serial,

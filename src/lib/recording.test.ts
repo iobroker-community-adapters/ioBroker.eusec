@@ -281,6 +281,8 @@ interface RecordingHarness {
     published: { serial: string; file: string }[];
     logs: { debug: string[]; info: string[]; warn: string[] };
     dir: string;
+    /** Set publishError to make publish() reject. */
+    control: { publishError?: Error };
 }
 
 /** An EventEmitter takes listeners with any arguments, the interface only never[]: adapt it. */
@@ -299,6 +301,7 @@ const createHarness = async (clipLength: unknown = 20, keep = 10, maxBytes?: num
     const spawned: FakeProcess[] = [];
     const published: { serial: string; file: string }[] = [];
     const logs = { debug: [] as string[], info: [] as string[], warn: [] as string[] };
+    const control: RecordingHarness['control'] = {};
     const downloader = new RecordingDownloader(
         {
             getDevice: serial => Promise.resolve(camera(serial)),
@@ -306,6 +309,9 @@ const createHarness = async (clipLength: unknown = 20, keep = 10, maxBytes?: num
             clipLength: () => Promise.resolve(clipLength),
             events: asRecordingEvents(events),
             publish: (serial, file) => {
+                if (control.publishError) {
+                    return Promise.reject(control.publishError);
+                }
                 published.push({ serial, file });
                 return Promise.resolve();
             },
@@ -325,7 +331,7 @@ const createHarness = async (clipLength: unknown = 20, keep = 10, maxBytes?: num
         },
         { dir, ffmpeg: 'ffmpeg', keep, maxBytes },
     );
-    const harness = { downloader, clock, events, station, spawned, published, logs, dir };
+    const harness = { downloader, clock, events, station, spawned, published, logs, dir, control };
     harnesses.push(harness);
     return harness;
 };
@@ -681,6 +687,28 @@ describe('recording => RecordingDownloader', () => {
         await until(() => h.logs.debug.some(l => l.startsWith(`Cannot delete ${blocked}`)));
         expect(h.logs.debug.some(l => l.startsWith(`Cannot delete ${blocked}`))).to.equal(true);
         expect(existsSync(file)).to.equal(true);
+    });
+
+    it('should keep a saved recording and prune when clip_path cannot be written', async () => {
+        const h = await createHarness(20, 1);
+        h.control.publishError = new Error('Object eusec.0.T8030P0000000000.cameras.CAM.clip_path not found');
+        await fs.mkdir(path.join(h.dir, 'CAM'), { recursive: true });
+        await fs.writeFile(path.join(h.dir, 'CAM', 'CAM_20261210-080000.mp4'), 'older clip');
+        h.downloader.schedule('CAM', PATH);
+        await request(h);
+        answer(h, 0);
+        send(h, 'CAM');
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed(mp4WithDuration(17));
+        await until(() => h.logs.warn.length === 1);
+        expect(h.logs.warn[0]).to.include('saved to');
+        expect(h.logs.warn[0]).to.include('17 s long');
+        expect(h.logs.warn[0]).to.include('clip_path was not written: Object');
+        expect(h.logs.warn[0]).to.not.include('failed');
+        expect(h.logs.info).to.deep.equal([]);
+        // The older clip goes, keep is 1; the saved recording stays.
+        expect(await settledFiles(h, ['CAM_20261210-082348.mp4'])).to.deep.equal(['CAM_20261210-082348.mp4']);
     });
 
     it('should warn when the HomeBase sends no video', async () => {
