@@ -365,6 +365,8 @@ export interface ClipOptions {
 export interface ClipHooks {
     /** go2rtc stream to record, the compatibility stream for devices that have one. */
     streamName: (serial: string) => string;
+    /** Serial of the device's station, undefined when unknown (the device then counts as its own station). */
+    stationOf: (serial: string) => string | undefined;
     /**
      * Another device of the same station whose livestream the clip would end, because a station
      * carries only one livestream; undefined when the station is free.
@@ -392,11 +394,17 @@ export const defaultSpawn = (command: string, args: string[]): ClipProcess =>
     nodeSpawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
 
 /**
- * Records clips, at most one per device at a time. A failed clip logs one warning and leaves
- * neither a partial file nor a changed clip_path.
+ * Records clips, at most one per station at a time: a station carries one livestream. A failed clip
+ * logs one warning and leaves neither a partial file nor a changed clip_path.
  */
 export class ClipRecorder {
     private readonly running = new Map<string, Promise<string | undefined>>();
+    /**
+     * Station serial to the device whose clip holds it. Claimed before the first await: the
+     * station's own livestream state turns true only once the start command went out, too late for
+     * a second clip triggered in the same moment.
+     */
+    private readonly stations = new Map<string, string>();
     private readonly processes = new Set<ClipProcess>();
     private closed = false;
 
@@ -429,10 +437,6 @@ export class ClipRecorder {
         return job;
     }
 
-    public isRecording(serial: string): boolean {
-        return this.running.has(serial);
-    }
-
     /** Ends every running recording without waiting for it; called on unload. */
     public close(): void {
         this.closed = true;
@@ -458,6 +462,13 @@ export class ClipRecorder {
         let duration = options.duration;
         let part: string | undefined;
         let startedHere = false;
+        const station = hooks.stationOf(serial) ?? serial;
+        const holder = this.stations.get(station);
+        if (holder !== undefined) {
+            hooks.log.info(`Clip of device ${serial} skipped, station busy with ${holder}`);
+            return undefined;
+        }
+        this.stations.set(station, serial);
         try {
             const busy = await hooks.busyWith(serial);
             if (busy) {
@@ -540,6 +551,7 @@ export class ClipRecorder {
             if (startedHere && !this.closed) {
                 await this.stopIfUnwatched(serial);
             }
+            this.stations.delete(station);
         }
     }
 

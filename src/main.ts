@@ -608,9 +608,14 @@ export class euSec extends Adapter {
                     }
                 }
                 this.startGo2rtc(JSON.stringify(go2rtcConfig));
+                // Known limit: a device added later has no go2rtc stream either, it counts as its own station.
+                const clipStations = new Map(
+                    (await this.eufy.getDevices()).map(device => [device.getSerial(), device.getStationSerial()]),
+                );
                 this.clips = new ClipRecorder(
                     {
                         streamName: serial => go2rtcStreamName(serial, compatSerials),
+                        stationOf: serial => clipStations.get(serial),
                         busyWith: async serial => {
                             if (this.onDemand) {
                                 return this.onDemand.stationBusyWith(serial);

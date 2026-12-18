@@ -417,6 +417,7 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
     const recorder = new ClipRecorder(
         {
             streamName: serial => serial,
+            stationOf: () => undefined,
             busyWith: () => Promise.resolve(undefined),
             isStreaming: () => Promise.resolve(true),
             startLivestream: serial => {
@@ -495,12 +496,11 @@ describe('clip => ClipRecorder', () => {
         const h = await makeHarness();
         const first = h.recorder.record(serial, 'motionDetected');
         await until(() => h.spawned.length === 1);
-        expect(h.recorder.isRecording(serial)).to.equal(true);
         expect(await h.recorder.record(serial, 'personDetected')).to.equal(undefined);
         expect(h.spawned.length).to.equal(1);
+        expect(h.debugs).to.include(`Clip of device ${serial} is already being recorded, personDetected ignored`);
         await h.spawned[0].succeed();
         await first;
-        expect(h.recorder.isRecording(serial)).to.equal(false);
     });
 
     it('should record two devices at the same time', async () => {
@@ -626,14 +626,12 @@ describe('clip => ClipRecorder', () => {
         expect(spawned[0].signals).to.deep.equal(['SIGTERM']);
         await h.clock.advance(KILL_GRACE_MS - 1);
         expect(spawned[0].signals).to.deep.equal(['SIGTERM']);
-        expect(h.recorder.isRecording(serial)).to.equal(true);
         await h.clock.advance(1);
         expect(spawned[0].signals).to.deep.equal(['SIGTERM', 'SIGKILL']);
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
         expect(h.warnings[0]).to.contain('did not finish within 30 seconds');
         expect(await fs.readdir(path.join(h.dir, serial))).to.deep.equal([]);
-        expect(h.recorder.isRecording(serial)).to.equal(false);
         // The device is free again: the next clip records.
         const next = h.recorder.record(serial, 'y');
         await until(() => spawned.length === 2);
@@ -1080,7 +1078,9 @@ describe('clip => ClipRecorder in push mode', () => {
             expect(h.calls).to.deep.equal([]);
             expect(h.spawned).to.have.length(0);
             expect(counted).to.equal(0);
-            expect(h.recorder.isRecording(serial)).to.equal(false);
+            // The skip gives the station free again.
+            expect(await h.recorder.record(serial, 'y')).to.equal(undefined);
+            expect(asked).to.deep.equal([serial, serial]);
         }
     });
 
@@ -1103,6 +1103,74 @@ describe('clip => ClipRecorder in push mode', () => {
             expect(asked).to.deep.equal([serial]);
             expect(h.warnings).to.deep.equal([]);
         }
+    });
+
+    it('should record only one clip of a station when two of its devices trigger in the same moment', async () => {
+        for (const onDemand of [false, true]) {
+            const label = `on demand ${onDemand}`;
+            const streaming = new Set<string>();
+            const asked: string[] = [];
+            const h = await makeHarness(
+                { onDemand },
+                {
+                    stationOf: name => (name === 'C' ? 'OTHERSTATION' : 'STATION'),
+                    // The library reports the livestream only once the start command went out.
+                    busyWith: name => {
+                        asked.push(name);
+                        return Promise.resolve(undefined);
+                    },
+                    isStreaming: name => Promise.resolve(streaming.has(name)),
+                    startLivestream: name => {
+                        h.calls.push(`start ${name}`);
+                        streaming.add(name);
+                        return Promise.resolve(true);
+                    },
+                },
+            );
+            const a = h.recorder.record('A', 'x');
+            const b = h.recorder.record('B', 'x');
+            const c = h.recorder.record('C', 'x');
+            expect(await b, label).to.equal(undefined);
+            expect(h.infos, label).to.deep.equal(['Clip of device B skipped, station busy with A']);
+            expect(asked, label).to.deep.equal(['A', 'C']);
+            await until(() => h.spawned.length === 2);
+            for (const child of h.spawned) {
+                await child.succeed();
+            }
+            await settle(h.clock, a);
+            await settle(h.clock, c);
+            expect(await a, label).to.not.equal(undefined);
+            expect(await c, label).to.not.equal(undefined);
+            expect(h.warnings, label).to.deep.equal([]);
+            expect(
+                h.calls.filter(call => call.startsWith('start')),
+                label,
+            ).to.deep.equal(onDemand ? [] : ['start A', 'start C']);
+            // Boundary: once the clip of A is done, the station is free for B.
+            const again = h.recorder.record('B', 'y');
+            await until(() => h.spawned.length === 3);
+            await h.spawned[2].succeed();
+            await settle(h.clock, again);
+            expect(await again, label).to.not.equal(undefined);
+        }
+    });
+
+    it('should give the station free again after a clip that failed', async () => {
+        let fail = true;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                stationOf: () => 'STATION',
+                busyWith: () => (fail ? Promise.reject(new Error('Device A not found')) : Promise.resolve(undefined)),
+            },
+        );
+        expect(await h.recorder.record('A', 'x')).to.equal(undefined);
+        fail = false;
+        const next = h.recorder.record('B', 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        expect(await next).to.not.equal(undefined);
+        expect(h.infos.filter(line => line.includes('busy'))).to.deep.equal([]);
     });
 
     it('should warn once when the station check fails', async () => {
