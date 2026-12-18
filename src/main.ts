@@ -98,7 +98,14 @@ import {
 import { createVideoFilter, streamToGo2rtc } from './lib/video';
 import { OnDemandStreams, startUntilDelivered } from './lib/ondemand';
 import { RecordingDownloader, detectionClipSource, recordingPathOf } from './lib/recording';
-import { ClipRecorder, fetchStreamCounts, isClipTrigger, normalizeClipConfig, type ClipConfig } from './lib/clip';
+import {
+    ClipRecorder,
+    fetchStreamCounts,
+    isClipTrigger,
+    normalizeClipConfig,
+    type ClipConfig,
+    type LivestreamStart,
+} from './lib/clip';
 import { canGetClip, livestreamBusyWith } from './lib/clipDevices';
 import {
     buildSerialOptions,
@@ -1954,7 +1961,7 @@ export class euSec extends Adapter {
         this.recordings.schedule(serial, filePath);
     }
 
-    private async startLivestream(device_sn: string): Promise<boolean> {
+    private async startLivestream(device_sn: string): Promise<LivestreamStart> {
         try {
             const device = await this.eufy.getDevice(device_sn);
             const station = await this.eufy.getStation(device.getStationSerial());
@@ -1966,7 +1973,7 @@ export class euSec extends Adapter {
                 this.logger.warn(
                     `The stream for the device ${device_sn} cannot be started, because station ${station.getSerial()} is busy with the livestream of ${busy}, which is being watched`,
                 );
-                return false;
+                return 'refused';
             }
 
             if (station.isConnected() || station.isEnergySavingDevice()) {
@@ -1979,20 +1986,20 @@ export class euSec extends Adapter {
                     await this.onDemand?.handOver(device_sn);
                     this.logger.info(`Starting the livestream of device ${device_sn}`);
                     await this.eufy.startStationLivestream(device_sn);
-                    return true;
+                    return 'started';
                 }
                 this.logger.warn(
                     `The stream for the device ${device_sn} cannot be started, because it is already streaming!`,
                 );
-                return true;
+                return 'running';
             }
             this.logger.warn(
                 `The stream for the device ${device_sn} cannot be started, because there is no connection to station ${station.getSerial()}!`,
             );
-            return false;
+            return 'refused';
         } catch (error) {
             this.logger.error('Start livestream - Error', error);
-            return false;
+            return 'refused';
         }
     }
 

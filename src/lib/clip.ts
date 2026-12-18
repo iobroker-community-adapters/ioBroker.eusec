@@ -362,6 +362,12 @@ export interface ClipOptions {
     onDemand: boolean;
 }
 
+/**
+ * Outcome of a livestream start: started now, already running (somebody else started it in the
+ * meantime, so it is not the clip's to stop), or refused (and logged).
+ */
+export type LivestreamStart = 'started' | 'running' | 'refused';
+
 export interface ClipHooks {
     /** go2rtc stream to record, the compatibility stream for devices that have one. */
     streamName: (serial: string) => string;
@@ -373,8 +379,8 @@ export interface ClipHooks {
      */
     busyWith: (serial: string) => Promise<string | undefined>;
     isStreaming: (serial: string) => Promise<boolean>;
-    /** Starts the livestream like start_stream; false if it was refused (and logged). */
-    startLivestream: (serial: string) => Promise<boolean>;
+    /** Starts the livestream like start_stream. */
+    startLivestream: (serial: string) => Promise<LivestreamStart>;
     stopLivestream: (serial: string) => Promise<void>;
     streamCounts: (names: string[]) => Promise<Record<string, StreamCounts>>;
     /** Makes a finished clip known, i.e. writes clip_path. */
@@ -477,11 +483,12 @@ export class ClipRecorder {
             }
             if (!options.onDemand) {
                 if (!(await hooks.isStreaming(serial))) {
-                    if (!(await hooks.startLivestream(serial))) {
+                    const start = await hooks.startLivestream(serial);
+                    if (start === 'refused') {
                         hooks.log.info(`Clip of device ${serial} skipped, its livestream could not be started`);
                         return undefined;
                     }
-                    startedHere = true;
+                    startedHere = start === 'started';
                 }
                 await this.waitForProducer(serial);
             }
@@ -605,6 +612,10 @@ export class ClipRecorder {
             this.hooks.log.debug(
                 `go2rtc did not tell who watches device ${serial} (${(error as Error).message}), livestream left running`,
             );
+            return;
+        }
+        // The livestream may have ended already, e.g. at its maximum duration: nothing to stop, nothing to log.
+        if (!(await this.hooks.isStreaming(serial).catch(() => false))) {
             return;
         }
         await this.hooks.stopLivestream(serial).catch((error: Error) => {

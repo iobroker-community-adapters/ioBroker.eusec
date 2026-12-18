@@ -422,7 +422,7 @@ const makeHarness = async (options: Partial<ClipOptions> = {}, hooks: Partial<Cl
             isStreaming: () => Promise.resolve(true),
             startLivestream: serial => {
                 calls.push(`start ${serial}`);
-                return Promise.resolve(true);
+                return Promise.resolve('started');
             },
             stopLivestream: serial => {
                 calls.push(`stop ${serial}`);
@@ -780,7 +780,7 @@ describe('clip => ClipRecorder in push mode', () => {
                 isStreaming: () => Promise.resolve(streaming),
                 startLivestream: () => {
                     streaming = true;
-                    return Promise.resolve(true);
+                    return Promise.resolve('started');
                 },
                 stopLivestream: () => {
                     streaming = false;
@@ -816,7 +816,7 @@ describe('clip => ClipRecorder in push mode', () => {
                 isStreaming: () => Promise.resolve(streaming),
                 startLivestream: () => {
                     streaming = true;
-                    return Promise.resolve(true);
+                    return Promise.resolve('started');
                 },
                 streamCounts: names =>
                     Promise.resolve(
@@ -845,7 +845,7 @@ describe('clip => ClipRecorder in push mode', () => {
                 isStreaming: () => Promise.resolve(streaming),
                 startLivestream: () => {
                     streaming = true;
-                    return Promise.resolve(true);
+                    return Promise.resolve('started');
                 },
                 streamCounts: names =>
                     answering ? Promise.resolve(counts(names, 1)) : Promise.reject(new Error('connect ECONNREFUSED')),
@@ -871,10 +871,78 @@ describe('clip => ClipRecorder in push mode', () => {
         expect(h.calls).to.deep.equal([]);
     });
 
+    it('should not stop a livestream somebody else started between its check and its start', async () => {
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(h.calls.length > 0),
+                startLivestream: name => {
+                    // start_stream won the race: the adapter reports the livestream as running.
+                    h.calls.push(`start ${name}`);
+                    return Promise.resolve('running');
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await settle(h.clock, result);
+        expect(await result).to.not.equal(undefined);
+        expect(h.calls).to.deep.equal([`start ${serial}`]);
+        expect(h.warnings).to.deep.equal([]);
+    });
+
+    it('should not try to stop its livestream when it has ended already', async () => {
+        let streaming = false;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(streaming),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve('started');
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        // e.g. the maximum livestream duration ended it during the clip.
+        streaming = false;
+        await h.spawned[0].succeed();
+        await settle(h.clock, result);
+        expect(await result).to.not.equal(undefined);
+        expect(h.calls).to.deep.equal([]);
+        expect(h.warnings).to.deep.equal([]);
+    });
+
+    it('should not try to stop its livestream when the livestream state cannot be read', async () => {
+        let streaming = false;
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () =>
+                    h.spawned.length === 0
+                        ? Promise.resolve(streaming)
+                        : Promise.reject(new Error('Device S not found')),
+                startLivestream: () => {
+                    streaming = true;
+                    return Promise.resolve('started');
+                },
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        await settle(h.clock, result);
+        expect(await result).to.not.equal(undefined);
+        expect(h.calls).to.deep.equal([]);
+        expect(h.warnings).to.deep.equal([]);
+    });
+
     it('should skip the clip when the livestream start is refused', async () => {
         const h = await makeHarness(
             { onDemand: false },
-            { isStreaming: () => Promise.resolve(false), startLivestream: () => Promise.resolve(false) },
+            { isStreaming: () => Promise.resolve(false), startLivestream: () => Promise.resolve('refused') },
         );
         expect(await h.recorder.record(serial, 'x')).to.equal(undefined);
         expect(h.spawned).to.have.length(0);
@@ -913,7 +981,7 @@ describe('clip => ClipRecorder in push mode', () => {
                 isStreaming: () => Promise.resolve(streaming),
                 startLivestream: () => {
                     streaming = true;
-                    return Promise.resolve(true);
+                    return Promise.resolve('started');
                 },
                 streamCounts: names => Promise.resolve(counts(names, 0)),
             },
@@ -992,7 +1060,7 @@ describe('clip => ClipRecorder in push mode', () => {
             { onDemand: false },
             {
                 isStreaming: () => Promise.resolve(false),
-                startLivestream: () => Promise.resolve(true),
+                startLivestream: () => Promise.resolve('started'),
                 streamCounts: names => Promise.resolve(counts(names, 0)),
             },
         );
@@ -1016,7 +1084,7 @@ describe('clip => ClipRecorder in push mode', () => {
                 isStreaming: () => Promise.resolve(streaming),
                 startLivestream: () => {
                     streaming = true;
-                    return Promise.resolve(true);
+                    return Promise.resolve('started');
                 },
             },
         );
@@ -1039,7 +1107,7 @@ describe('clip => ClipRecorder in push mode', () => {
                 isStreaming: () => Promise.resolve(streaming),
                 startLivestream: () => {
                     streaming = true;
-                    return Promise.resolve(true);
+                    return Promise.resolve('started');
                 },
             },
         );
@@ -1123,7 +1191,7 @@ describe('clip => ClipRecorder in push mode', () => {
                     startLivestream: name => {
                         h.calls.push(`start ${name}`);
                         streaming.add(name);
-                        return Promise.resolve(true);
+                        return Promise.resolve('started');
                     },
                 },
             );
