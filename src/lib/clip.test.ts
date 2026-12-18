@@ -28,6 +28,7 @@ import {
     type ClipOptions,
     type ClipProcess,
 } from './clip';
+import { DEFAULT_OPTIONS } from './ondemand';
 
 describe('clip => normalizeClipConfig', () => {
     it('should keep valid values', () => {
@@ -594,7 +595,9 @@ describe('clip => ClipRecorder', () => {
         expect(h.spawned[0].signals).to.deep.equal(['SIGTERM']);
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
-        expect(h.warnings[0]).to.contain('did not finish within 50 seconds');
+        expect(h.warnings[0]).to.contain(
+            `did not finish within ${15 + HARD_LIMIT_EXTRA_MS / 1000 + PRODUCER_WAIT_MS / 1000} seconds`,
+        );
     });
 
     it('should kill and give up an ffmpeg that does not end after the hard limit', async () => {
@@ -881,6 +884,29 @@ describe('clip => ClipRecorder in push mode', () => {
         expect(h.infos.some(line => line.includes('skipped'))).to.equal(true);
     });
 
+    it('should wait for the first picture as long as an on-demand start keeps the station', async () => {
+        // The slowest start that still delivered took 62 seconds; the wait shares its value with
+        // the on-demand station block instead of a number of its own.
+        expect(PRODUCER_WAIT_MS).to.equal(DEFAULT_OPTIONS.startBlock);
+        expect(PRODUCER_WAIT_MS).to.be.greaterThan(62000);
+        // Boundary: a producer that shows up at the deadline itself still gets its clip.
+        const h = await makeHarness(
+            { onDemand: false },
+            {
+                isStreaming: () => Promise.resolve(true),
+                streamCounts: names => Promise.resolve(counts(names, h.clock.now >= PRODUCER_WAIT_MS ? 1 : 0)),
+            },
+        );
+        const result = h.recorder.record(serial, 'x');
+        await h.clock.advance(PRODUCER_WAIT_MS - 1);
+        expect(h.spawned).to.have.length(0);
+        await h.clock.advance(1);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        expect(await result).to.not.equal(undefined);
+        expect(h.warnings).to.deep.equal([]);
+    });
+
     it('should give up and stop the livestream when no producer shows up in time', async () => {
         let streaming = false;
         const h = await makeHarness(
@@ -899,7 +925,7 @@ describe('clip => ClipRecorder in push mode', () => {
         expect(h.warnings).to.deep.equal([]);
         await h.clock.advance(1);
         expect(h.warnings).to.have.length(1);
-        expect(h.warnings[0]).to.contain('no picture within 20 seconds');
+        expect(h.warnings[0]).to.contain(`no picture within ${PRODUCER_WAIT_MS / 1000} seconds`);
         expect(h.spawned).to.have.length(0);
         expect(h.calls).to.deep.equal([]);
         await h.clock.advance(CONSUMER_SETTLE_MS - 1);
@@ -959,7 +985,7 @@ describe('clip => ClipRecorder in push mode', () => {
         await flushAll();
         expect(await result).to.equal(undefined);
         expect(h.warnings).to.have.length(1);
-        expect(h.warnings[0]).to.contain('no picture within 20 seconds');
+        expect(h.warnings[0]).to.contain(`no picture within ${PRODUCER_WAIT_MS / 1000} seconds`);
         expect(waiting).to.have.length(0);
     });
 

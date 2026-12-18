@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { DEFAULT_OPTIONS } from './ondemand';
 
 /**
  * Event clips: a few seconds of a camera's livestream, recorded by ffmpeg from go2rtc after a
@@ -149,7 +150,7 @@ export const selectClipsToDelete = (names: string[], serial: string, keep: numbe
 
 /**
  * Age from which a partial or raw file counts as left over. Younger ones may belong to a clip or a
- * recording of the same device that is still running: a livestream clip runs at most 100 s, a mux 65 s.
+ * recording of the same device that is still running: a livestream clip runs at most 150 s, a mux 65 s.
  */
 export const LEFTOVER_AGE_MS = 10 * 60_000;
 
@@ -228,8 +229,12 @@ export const fetchStreamCounts = async (
     return result;
 };
 
-/** How long a clip waits for go2rtc to list a producer of the device's stream. */
-export const PRODUCER_WAIT_MS = 20000;
+/**
+ * How long a clip waits for the camera's first picture: in push mode for go2rtc to list a producer
+ * of the device's stream, on demand as a share of ffmpeg's hard limit. The same time an on-demand
+ * start keeps the station, taken from there: the slowest start that still delivered took 62 seconds.
+ */
+export const PRODUCER_WAIT_MS = DEFAULT_OPTIONS.startBlock;
 export const PRODUCER_POLL_MS = 250;
 /**
  * go2rtc leaves a consumer attached and silent when the producer ends, so ffmpeg can wait forever
