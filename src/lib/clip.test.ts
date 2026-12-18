@@ -342,25 +342,45 @@ export class FakeClock {
         }
         this.time = end;
     }
+    /** Advances exactly to the earliest pending timer and fires it. */
+    public async advanceToNext(): Promise<void> {
+        const next = Math.min(...this.timers.map(timer => timer.at));
+        await this.advance(Number.isFinite(next) ? Math.max(0, next - this.time) : 0);
+    }
 }
 
-/** Waits for real work (file system calls run on the thread pool), so it counts time, not ticks. */
+/**
+ * Waits for real work (file system calls run on the thread pool), so it counts time, not ticks.
+ * Throws when the condition does not come true in time, so a test cannot pass by running out of time.
+ */
 export const until = async (condition: () => boolean): Promise<void> => {
     const deadline = Date.now() + 1500;
-    while (!condition() && Date.now() < deadline) {
+    while (!condition()) {
+        if (Date.now() >= deadline) {
+            throw new Error(`timed out waiting for ${condition.toString()}`);
+        }
         await new Promise(resolve => setImmediate(resolve));
     }
 };
 
-/** Advances the clock until the recorder is done: its next timer is only set after real file system work. */
-const settle = async (clock: FakeClock, result: Promise<unknown>, ms = CONSUMER_SETTLE_MS): Promise<void> => {
+/**
+ * Fires the recorder's timers one by one until its clip is done: the next timer is only set after
+ * real file system work, so each step waits for that timer instead of advancing blindly.
+ */
+const settle = async (clock: FakeClock, result: Promise<unknown>): Promise<void> => {
     let done = false;
-    void result.then(() => (done = true));
-    const deadline = Date.now() + 1500;
-    while (!done && Date.now() < deadline) {
-        await clock.advance(ms);
-        await new Promise(resolve => setImmediate(resolve));
+    void result.then(
+        () => (done = true),
+        () => (done = true),
+    );
+    for (let step = 0; step < 100; step++) {
+        await until(() => done || clock.pending > 0);
+        if (done) {
+            return;
+        }
+        await clock.advanceToNext();
     }
+    throw new Error('the clip did not end within 100 timers');
 };
 
 interface Harness {
