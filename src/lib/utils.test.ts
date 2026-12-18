@@ -512,13 +512,55 @@ describe('utils => findObsoleteStations', () => {
 const withCustom = (obj: ioBroker.Object, custom: unknown): ioBroker.Object =>
     ({ ...obj, common: { ...obj.common, custom } }) as unknown as ioBroker.Object;
 
+/**
+ * An adapter whose objects change like in js-controller: a delete removes the object, with
+ * everything below it when recursive, and a non-recursive delete of a missing object fails with
+ * "Not exists". Every read waits a tick and returns a copy, like the database does.
+ *
+ * @param initial The objects with their full ids
+ * @param fail An error to throw instead of deleting the id given
+ */
+const liveAdapter = (
+    initial: Record<string, ioBroker.Object>,
+    fail: (id: string) => Error | undefined = () => undefined,
+): { adapter: ioBroker.Adapter; objects: Record<string, ioBroker.Object>; deleted: string[] } => {
+    const objects = { ...initial };
+    const deleted: string[] = [];
+    const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+    const adapter = {
+        namespace: 'eusec.0',
+        getAdapterObjectsAsync: async () => {
+            await tick();
+            return { ...objects };
+        },
+        delObjectAsync: async (id: string, options?: { recursive?: boolean }) => {
+            await tick();
+            const full = id.startsWith('eusec.0.') ? id : `eusec.0.${id}`;
+            const error = fail(id);
+            if (error) {
+                throw error;
+            }
+            if (!options?.recursive && !objects[full]) {
+                throw new Error('Not exists');
+            }
+            deleted.push(id);
+            for (const other of Object.keys(objects)) {
+                if (other === full || (options?.recursive && other.startsWith(`${full}.`))) {
+                    delete objects[other];
+                }
+            }
+        },
+    } as unknown as ioBroker.Adapter;
+    return { adapter, objects, deleted };
+};
+
 describe('utils => deleteDeviceObjects', () => {
     const node = (type: string): ioBroker.Object =>
         ({ type, common: { name: 'x' }, native: {} }) as unknown as ioBroker.Object;
 
     it('should delete only the removed camera and keep the other cameras of its station', async () => {
         // The former code deleted the whole device list T1.cameras, with every camera in it.
-        const { adapter, deleted } = fakeAdapter({
+        const { adapter, deleted } = liveAdapter({
             'eusec.0.T1.cameras': node('folder'),
             'eusec.0.T1.cameras.T2': node('device'),
             'eusec.0.T1.cameras.T2.name': stateObject('name', 'string'),
@@ -530,7 +572,7 @@ describe('utils => deleteDeviceObjects', () => {
     });
 
     it('should delete the device list once its last device is gone', async () => {
-        const { adapter, deleted } = fakeAdapter({
+        const { adapter, deleted } = liveAdapter({
             'eusec.0.T1.cameras': node('folder'),
             'eusec.0.T1.cameras.T2': node('device'),
             'eusec.0.T1.cameras.T2.name': stateObject('name', 'string'),
@@ -541,7 +583,7 @@ describe('utils => deleteDeviceObjects', () => {
     });
 
     it('should not take a device whose serial starts the same for a sibling', async () => {
-        const { adapter, deleted } = fakeAdapter({
+        const { adapter, deleted } = liveAdapter({
             'eusec.0.T1.cameras': node('folder'),
             'eusec.0.T1.cameras.T2': node('device'),
             'eusec.0.T1.cameras.T2X': node('device'),
@@ -551,14 +593,14 @@ describe('utils => deleteDeviceObjects', () => {
     });
 
     it('should delete nothing beyond an id without a device list', async () => {
-        const { adapter, deleted } = fakeAdapter({});
+        const { adapter, deleted } = liveAdapter({});
         await deleteDeviceObjects(adapter, 'T1');
         await deleteDeviceObjects(adapter, '');
         expect(deleted).to.deep.equal(['T1']);
     });
 
     it('should keep the device list when an object of the device stays for its custom settings', async () => {
-        const { adapter, deleted } = fakeAdapter({
+        const { adapter, deleted } = liveAdapter({
             'eusec.0.T1.cameras': node('folder'),
             'eusec.0.T1.cameras.T2': node('device'),
             'eusec.0.T1.cameras.T2.battery': withCustom(stateObject('battery', 'number'), { 'history.0': {} }),
@@ -566,6 +608,62 @@ describe('utils => deleteDeviceObjects', () => {
         });
         expect(await deleteDeviceObjects(adapter, 'T1.cameras.T2')).to.deep.equal(['eusec.0.T1.cameras.T2.battery']);
         expect(deleted).to.deep.equal(['eusec.0.T1.cameras.T2.name']);
+    });
+
+    it('should delete the device list when two of its devices are removed at the same time', async () => {
+        // The library removes the devices of one refresh in a row; each removal read the objects
+        // before the other one deleted anything, found the other device, and the list stayed.
+        const { adapter, objects, deleted } = liveAdapter({
+            'eusec.0.T1.cameras': node('folder'),
+            'eusec.0.T1.cameras.T2': node('device'),
+            'eusec.0.T1.cameras.T2.name': stateObject('name', 'string'),
+            'eusec.0.T1.cameras.T3': node('device'),
+            'eusec.0.T1.cameras.T3.name': stateObject('name', 'string'),
+            'eusec.0.T1.station': node('device'),
+        });
+        await Promise.all([
+            deleteDeviceObjects(adapter, 'T1.cameras.T2'),
+            deleteDeviceObjects(adapter, 'T1.cameras.T3'),
+        ]);
+        expect(deleted).to.deep.equal(['T1.cameras.T2', 'T1.cameras.T3', 'T1.cameras']);
+        expect(Object.keys(objects)).to.deep.equal(['eusec.0.T1.station']);
+    });
+
+    it('should not fail when the station of a standalone camera is removed at the same time', async () => {
+        const { adapter, objects } = liveAdapter({
+            'eusec.0.T2': node('folder'),
+            'eusec.0.T2.cameras': node('folder'),
+            'eusec.0.T2.cameras.T2': node('device'),
+            'eusec.0.T2.cameras.T2.name': stateObject('name', 'string'),
+        });
+        await Promise.all([deleteObjectTree(adapter, 'T2'), deleteDeviceObjects(adapter, 'T2.cameras.T2')]);
+        expect(objects).to.deep.equal({});
+    });
+
+    it('should take a device list that is gone at its delete as deleted', async () => {
+        const { adapter } = liveAdapter(
+            { 'eusec.0.T1.cameras': node('folder'), 'eusec.0.T1.cameras.T2': node('device') },
+            id => (id === 'T1.cameras' ? new Error('Not exists') : undefined),
+        );
+        expect(await deleteDeviceObjects(adapter, 'T1.cameras.T2')).to.deep.equal([]);
+    });
+
+    it('should still report any other error, and remove the next device after it', async () => {
+        const { adapter, deleted } = liveAdapter(
+            {
+                'eusec.0.T1.cameras': node('folder'),
+                'eusec.0.T1.cameras.T2': node('device'),
+                'eusec.0.T1.cameras.T3': node('device'),
+                'eusec.0.T1.cameras.T4': node('device'),
+            },
+            id => (id === 'T1.cameras.T3' ? new Error('permissionError') : undefined),
+        );
+        const results = await Promise.allSettled([
+            deleteDeviceObjects(adapter, 'T1.cameras.T3'),
+            deleteDeviceObjects(adapter, 'T1.cameras.T4'),
+        ]);
+        expect(results.map(result => result.status)).to.deep.equal(['rejected', 'fulfilled']);
+        expect(deleted).to.deep.equal(['T1.cameras.T4']);
     });
 });
 

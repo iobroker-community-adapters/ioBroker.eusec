@@ -343,9 +343,22 @@ export const hasCustomSettings = (obj: ioBroker.Object | null | undefined): bool
     Object.values(obj?.common?.custom ?? {}).some(Boolean);
 
 /**
+ * Ignores the error js-controller reports for deleting an object that is gone already: the station
+ * and the device of a standalone camera are removed at the same time, each with its own handler.
+ *
+ * @param error The error of the delete
+ */
+const ignoreNotFound = (error: unknown): void => {
+    if (!(error instanceof Error ? error.message : String(error)).includes('Not exists')) {
+        throw error;
+    }
+};
+
+/**
  * Deletes an object and everything below it, except the objects with custom settings: deleting
  * them would drop the history, SQL or InfluxDB settings the user made. Those objects stay, with
- * the containers above them, for the user to delete in the object view.
+ * the containers above them, for the user to delete in the object view. An object that is gone
+ * already counts as deleted.
  *
  * @param adapter The adapter instance
  * @param id The id, with or without namespace
@@ -362,13 +375,36 @@ export const deleteObjectTree = async function (
     const tree = Object.keys(all).filter(other => other === root || other.startsWith(`${root}.`));
     const kept = tree.filter(other => hasCustomSettings(all[other]));
     if (!kept.length) {
-        await adapter.delObjectAsync(id, { recursive: true });
+        await adapter.delObjectAsync(id, { recursive: true }).catch(ignoreNotFound);
         return [];
     }
     for (const other of tree) {
         if (!kept.some(keep => keep === other || keep.startsWith(`${other}.`))) {
-            await adapter.delObjectAsync(other);
+            await adapter.delObjectAsync(other).catch(ignoreNotFound);
         }
+    }
+    return kept;
+};
+
+/** The device removals still running, one after the other - see deleteDeviceObjects(). */
+let deviceRemovals: Promise<unknown> = Promise.resolve();
+
+/** One device removal, see deleteDeviceObjects(). */
+const deleteDeviceObjectsNow = async function (adapter: ioBroker.Adapter, deviceId: string): Promise<string[]> {
+    if (!deviceId) {
+        return [];
+    }
+    const kept = await deleteObjectTree(adapter, deviceId);
+    const lastDot = deviceId.lastIndexOf('.');
+    if (kept.length || lastDot <= 0) {
+        return kept;
+    }
+    const listId = deviceId.slice(0, lastDot);
+    const listPrefix = `${adapter.namespace}.${listId}.`;
+    // read after the delete: the device is gone now, and so is any device removed before it
+    const objects = await adapter.getAdapterObjectsAsync();
+    if (objects[`${adapter.namespace}.${listId}`] && !Object.keys(objects).some(id => id.startsWith(listPrefix))) {
+        await adapter.delObjectAsync(listId).catch(ignoreNotFound);
     }
     return kept;
 };
@@ -378,30 +414,18 @@ export const deleteObjectTree = async function (
  * `<station>.cameras`) once no other device is left in it. Objects with custom settings stay, see
  * deleteObjectTree, and so does the device list above them.
  *
+ * The library removes the devices of one refresh in a row, without waiting, so the removals run one
+ * after the other, and each one reads the objects after the one before has deleted its own:
+ * otherwise each finds the other device still in the list, and the empty list stays forever.
+ *
  * @param adapter The adapter instance
  * @param deviceId The device id without namespace, such as `<station>.cameras.<serial>`
  * @returns The full ids of the objects kept
  */
-export const deleteDeviceObjects = async function (adapter: ioBroker.Adapter, deviceId: string): Promise<string[]> {
-    if (!deviceId) {
-        return [];
-    }
-    const objects = await adapter.getAdapterObjectsAsync();
-    const kept = await deleteObjectTree(adapter, deviceId, objects);
-    const lastDot = deviceId.lastIndexOf('.');
-    if (kept.length || lastDot <= 0) {
-        return kept;
-    }
-    const listId = deviceId.slice(0, lastDot);
-    const device = `${adapter.namespace}.${deviceId}`;
-    const listPrefix = `${adapter.namespace}.${listId}.`;
-    const othersLeft = Object.keys(objects).some(
-        id => id.startsWith(listPrefix) && id !== device && !id.startsWith(`${device}.`),
-    );
-    if (!othersLeft) {
-        await adapter.delObjectAsync(listId);
-    }
-    return kept;
+export const deleteDeviceObjects = function (adapter: ioBroker.Adapter, deviceId: string): Promise<string[]> {
+    const removal = deviceRemovals.then(() => deleteDeviceObjectsNow(adapter, deviceId));
+    deviceRemovals = removal.catch(() => undefined);
+    return removal;
 };
 
 /**
