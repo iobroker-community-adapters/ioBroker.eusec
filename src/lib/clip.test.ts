@@ -494,6 +494,22 @@ describe('clip => ClipRecorder', () => {
         expect(h.warnings).to.deep.equal([]);
     });
 
+    it('should keep and prune a saved clip when clip_path cannot be written', async () => {
+        const h = await makeHarness({ keep: 1 }, { publish: () => Promise.reject(new Error('DB closed')) });
+        const folder = path.join(h.dir, serial);
+        await fs.mkdir(folder, { recursive: true });
+        await fs.writeFile(path.join(folder, `${serial}_20261208-070000.mp4`), 'older clip');
+        const result = h.recorder.record(serial, 'personDetected');
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].succeed();
+        expect(await result).to.equal(finalFile(h.dir));
+        expect(await fs.readdir(folder)).to.deep.equal([`${serial}_20261209-072018.mp4`]);
+        expect(h.warnings).to.deep.equal([
+            `Clip of device ${serial} saved to ${finalFile(h.dir)} (personDetected), but clip_path could not be written: DB closed`,
+        ]);
+        expect(h.infos).to.deep.equal([]);
+    });
+
     it('should ignore a trigger while a clip of the device runs', async () => {
         const h = await makeHarness();
         const first = h.recorder.record(serial, 'motionDetected');

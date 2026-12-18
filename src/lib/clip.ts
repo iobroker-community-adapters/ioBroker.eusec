@@ -547,8 +547,15 @@ export class ClipRecorder {
             }
             await fs.rename(part, file);
             part = undefined;
-            await hooks.publish(serial, file);
-            hooks.log.info(`Clip of device ${serial} saved to ${file} (${reason})`);
+            // The clip is saved from here on: a failed publish is no failed clip, and pruning still runs.
+            try {
+                await hooks.publish(serial, file);
+                hooks.log.info(`Clip of device ${serial} saved to ${file} (${reason})`);
+            } catch (error) {
+                hooks.log.warn(
+                    `Clip of device ${serial} saved to ${file} (${reason}), but clip_path could not be written: ${(error as Error).message}`,
+                );
+            }
             await pruneClips(
                 folder,
                 serial,
