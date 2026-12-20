@@ -97,7 +97,7 @@ export const streamToGo2rtc = async (
                     const { method, url, prefixUrl } = options;
                     const shortUrl = getShortUrl(
                         typeof url === 'string' ? new URL(url) : url === undefined ? new URL('') : url,
-                        typeof prefixUrl === 'string' ? prefixUrl : prefixUrl.toString(),
+                        prefixUrl,
                     );
                     const body = response?.body ? response.body : error.message;
                     error.message = `${error.message} | method: ${method} url: ${shortUrl}`;
