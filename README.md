@@ -37,6 +37,8 @@ One Adapter instance will show all devices from one Eufy Cloud account and allow
 
 Check out the documentation [here](https://github.com/iobroker-community-adapters/ioBroker.eusec/tree/master/docs).
 
+The Device Manager runs its card actions on `sendTo` messages: whoever may send messages to the instance can start livestreams, set the guard mode and restart stations. Keep the `sendto` permission with the administrator group, as ioBroker does by default.
+
 ## Known working devices
 
 Information about supported devices can be found [here](https://github.com/iobroker-community-adapters/ioBroker.eusec/blob/master/docs/devices.md).
@@ -65,6 +67,8 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 -->
 ### **WORK IN PROGRESS**
 - (typhosj) The page "Health" of admin 8.4.0 and later now shows what only the adapter knows: a missing eufy login, a verification code or captcha the eufy cloud waits for, go2rtc that keeps stopping or is not available on the host, the bundled old go2rtc in use, livestreams on demand that could not start, event clips configured without go2rtc, and devices that refused the certificate of the https player
+- (typhosj) Device Manager: every station and device of the instance is a card in the device list of admin and in the new first tab "Devices" of the instance settings, with connection, battery, Wi-Fi signal and the last event picture. A card opens the player, starts and stops the livestream, sets the guard mode and restarts the station
+- (typhosj) Requires admin 7.8.21 or later
 ### 3.7.0 (2026-12-18)
 - (typhosj) The event picture of a dual camera such as the Video Doorbell E340, which shows both views one above the other, is no longer cut into stripes of shifted blocks. Portrait pictures had the same problem. Finding the size of an event picture from the cloud no longer holds up the adapter for seconds. These size checks now run one picture at a time with a time limit, so a HomeBase 3 that sends the pictures of all cameras again after an event no longer keeps every processor core busy (#212)
 - (typhosj) A station that reports the livestream status of a channel without device, as a HomeBase 2 did after every doorbell event, no longer fills the log with "Station stop rtsp livestream error" (#212)

@@ -123,6 +123,29 @@ in the clip folder: telegram sends whatever file path it gets, and `clip_path` i
 other, so a user or script with write access to it could otherwise send any file of the ioBroker
 host. On Windows the folder is written as `'C:\\ioBroker\\iobroker-data\\eusec.0\\clips\\'` in the script.
 
+## Device Manager
+
+The tab "Devices", and the Device Manager in the admin sidebar, show one card per eufy station and
+device of the instance. A HomeBase has its own card, its devices are grouped below it; a device
+that is its own station (battery doorbell, SoloCam, floodlight, indoor camera) has one card.
+
+A card shows the connection to the station, battery and Wi-Fi signal where the device reports them,
+and the last event picture. Depending on the device it offers:
+
+- **Open player**: the livestream player of go2rtc in a new browser tab.
+- **Start livestream** / **Stop livestream**: only when livestreams are not started on demand; on
+  demand the player starts the livestream itself.
+- **Guard mode**: the mode of the station.
+- **Restart station**, with a confirmation.
+
+The details (⋮) show serial number, model, hardware and software version, the HomeBase of the
+device, and the player and RTSP URLs.
+
+A card action writes the same state as a click in the objects view (e.g. `start_stream`); whether
+it worked shows in the states. While the adapter waits for a captcha or verification code, the
+cards are there, but actions answer that the adapter is not connected to the eufy cloud yet. The
+cards need a running instance and admin 7.8.21 or later.
+
 ## Streams
 
   The tab "Streams" lists every device with a livestream: name, model, serial number and station, the player URL to open and the RTSP URL. A device with a compatibility stream also gets a link to the untouched stream. Below the table the tab says whether opening a URL starts the livestream and which address the URLs use when no host name is configured.
