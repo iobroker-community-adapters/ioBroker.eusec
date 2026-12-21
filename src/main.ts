@@ -77,6 +77,7 @@ import {
     buildPlayerUrl,
     buildRtspUrl,
     compatStreamSource,
+    GO2RTC_HEALTHY_RUNTIME,
     go2rtcStreamName,
     httpsPortProblem,
     pickHostAddress,
@@ -120,13 +121,13 @@ import {
     type DeviceChoiceKind,
 } from './lib/deviceChoices';
 import { GO2RTC_VERSION, provideGo2rtc } from './lib/go2rtcBinary';
+import { healthFindings, type HealthStatus } from './lib/health';
 import { parseTalkbackSource, pipeToTalkback, talkbackFfmpegArgs, waitForDeviceEvent } from './lib/talkback';
 import { registerUsedResource } from './lib/usedResources';
 
 /** Restart backoff for go2rtc: 1s, 2s, 4s ... capped, reset once it stayed up for a while. */
 const GO2RTC_RESTART_DELAY_MIN = 1000;
 const GO2RTC_RESTART_DELAY_MAX = 30000;
-const GO2RTC_HEALTHY_RUNTIME = 60000;
 
 /** Default of the setting "Wait for camera data (sec)" - the library gives up after 5 seconds. */
 const LIVESTREAM_DATA_WAIT_DEFAULT = 15;
@@ -156,6 +157,14 @@ export class euSec extends Adapter {
     private go2rtcProcess: childProcess.ChildProcess | undefined = undefined;
     private go2rtcRestartTimeout: ioBroker.Timeout | undefined = undefined;
     private go2rtcRestarts = 0;
+    /** Start time of the running go2rtc process. */
+    private go2rtcStartedAt = 0;
+    /** Which go2rtc binary the adapter found, for admin's page "Health". */
+    private go2rtcStatus: HealthStatus['go2rtc'] = 'pending';
+    /** Why livestreams on demand could not start. */
+    private onDemandError: string | undefined = undefined;
+    /** Clip devices are configured, but go2rtc is not available. */
+    private clipsWithoutGo2rtc = false;
     private terminating = false;
     /** Running talkbacks by device serial; aborting one stops its encoder. */
     private readonly talkbacks = new Map<string, AbortController>();
@@ -533,6 +542,7 @@ export class euSec extends Adapter {
                         warn: message => this.logger.warn(message),
                     },
                 })) ?? this.go2rtcPath;
+            this.go2rtcStatus = !this.go2rtcPath ? 'missing' : this.go2rtcPath === pathToGo2rtc ? 'bundled' : 'current';
             if (this.go2rtcPath && this.go2rtcPath === pathToGo2rtc) {
                 this.logger.warn(
                     `Using the bundled go2rtc 1.9.4 instead of ${GO2RTC_VERSION} - its compatibility streams can stop answering until the adapter is restarted`,
@@ -605,6 +615,7 @@ export class euSec extends Adapter {
                         await this.onDemand.listen();
                     } catch (error) {
                         this.logger.error('Livestreams on demand are unavailable', error);
+                        this.onDemandError = error instanceof Error ? error.message : String(error);
                         this.onDemand = undefined;
                     }
                 }
@@ -693,6 +704,7 @@ export class euSec extends Adapter {
                 }
             }
             if (!this.clips && this.clipConfig.devices.length > 0) {
+                this.clipsWithoutGo2rtc = true;
                 this.logger.warn(
                     'Clips from the livestream need go2rtc, which is not available on this host - only cameras on a HomeBase 3 get clips (the HomeBase recording)',
                 );
@@ -718,6 +730,7 @@ export class euSec extends Adapter {
         }
 
         const startedAt = Date.now();
+        this.go2rtcStartedAt = startedAt;
         const go2rtc = childProcess.spawn(this.go2rtcPath, ['-config', go2rtcConfig], {
             shell: false,
             detached: false,
@@ -1024,6 +1037,24 @@ export class euSec extends Adapter {
      * @param obj
      */
     private async onMessage(obj: ioBroker.Message): Promise<void> {
+        // Page "Health" of admin 8.4.0 and later; answered from memory, admin waits only 10 s.
+        if (typeof obj === 'object' && obj.command === 'getHealth') {
+            if (obj.callback) {
+                const findings = healthFindings({
+                    namespace: this.namespace,
+                    credentialsMissing: !this.config.username || !this.config.password,
+                    verification: this.verify_code ? 'code' : this.captchaId ? 'captcha' : undefined,
+                    go2rtc: this.go2rtcStatus,
+                    go2rtcRestarts: this.go2rtcRestarts,
+                    go2rtcRunningForMs: this.go2rtcProcess ? Date.now() - this.go2rtcStartedAt : undefined,
+                    onDemandError: this.onDemandError,
+                    clipsWithoutGo2rtc: this.clipsWithoutGo2rtc,
+                    refusedClients: [...this.tlsRefusedClients],
+                });
+                this.sendTo(obj.from, obj.command, { findings }, obj.callback);
+            }
+            return;
+        }
         if (typeof obj === 'object' && obj.command === STREAM_OVERVIEW_COMMAND) {
             const result = renderStreamOverview(await this.collectStreams(), {
                 language: this.language ?? 'en',

@@ -153,6 +153,9 @@
     "dataSource": "poll",
     "tier": 2,
     "messagebox": true,
+    "supportedMessages": {
+      "health": true
+    },
     "stopBeforeUpdate": true,
     "stopTimeout": 3000,
     "nodeProcessParams": [],

@@ -16,6 +16,9 @@ export const PLAYER_PAGE = 'stream.html';
  */
 export const PLAYER_QUERY = 'background=false';
 
+/** A go2rtc process that ran this long (ms) was healthy: its restart backoff starts over. */
+export const GO2RTC_HEALTHY_RUNTIME = 60000;
+
 /**
  * go2rtc answers with "EOF" when a stream is torn down in the regular way (livestream stopped,
  * maximum duration reached). That is not a failure and must not trigger any error handling.
