@@ -132,7 +132,8 @@ that is its own station (battery doorbell, SoloCam, floodlight, indoor camera) h
 A card shows the connection to the station, battery and Wi-Fi signal where the device reports them,
 and the last event picture. Depending on the device it offers:
 
-- **Open player**: the livestream player of go2rtc in a new browser tab.
+- **Open player**: the livestream player of go2rtc in a new browser tab. It needs go2rtc; without it the
+  action is missing.
 - **Start livestream** / **Stop livestream**: only when livestreams are not started on demand; on
   demand the player starts the livestream itself.
 - **Guard mode**: the mode of the station.
@@ -142,9 +143,11 @@ The details (⋮) show serial number, model, hardware and software version, the 
 device, and the player and RTSP URLs.
 
 A card action writes the same state as a click in the objects view (e.g. `start_stream`); whether
-it worked shows in the states. While the adapter waits for a captcha or verification code, the
-cards are there, but actions answer that the adapter is not connected to the eufy cloud yet. The
-cards need a running instance and admin 7.8.21 or later.
+it worked shows in the states. The details show "—" for anything the device has not reported (yet).
+
+Actions answer that the adapter is not connected to the eufy cloud yet while the adapter waits for
+a captcha or verification code, and also after every start until the first device list is loaded
+from the cloud. Try again a moment later. The cards need a running instance and admin 7.8.21 or later.
 
 ## Streams
 
