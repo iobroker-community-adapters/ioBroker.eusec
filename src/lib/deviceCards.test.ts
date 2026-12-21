@@ -170,6 +170,29 @@ describe('deviceCards => planCards', () => {
         expect(cards[0].group).to.deep.equal({ key: 'T8010', name: 'T8010' });
     });
 
+    it('should keep the device of the station that still has a station object when a serial is listed twice', () => {
+        const snapshot = (devices: string[]): ObjectSnapshot => ({
+            folders: [],
+            devices: devices.map(id => ({ id, name: id })),
+            states: new Set(),
+        });
+        // OLD is a leftover without station object, NEW still exists
+        const kept = planCards(snapshot(['NEW.station', 'NEW.cameras.X', 'OLD.cameras.X']), false);
+        expect(kept.map(entry => entry.id)).to.deep.equal(['NEW', 'X']);
+        expect(card(kept, 'X').object).to.equal('NEW.cameras.X');
+        // the order of the objects must not matter
+        const reversed = planCards(snapshot(['OLD.cameras.X', 'NEW.cameras.X', 'NEW.station']), false);
+        expect(card(reversed, 'X').object).to.equal('NEW.cameras.X');
+        // both with a station object: the first by object ID wins
+        const both = planCards(snapshot(['B.station', 'B.cameras.X', 'A.station', 'A.cameras.X']), false);
+        const ids = both.map(entry => entry.id);
+        expect(new Set(ids).size).to.equal(ids.length);
+        expect(card(both, 'X').object).to.equal('A.cameras.X');
+        // neither with a station object: the first by object ID wins
+        const neither = planCards(snapshot(['B.cameras.X', 'A.cameras.X']), false);
+        expect(neither.map(entry => entry.object)).to.deep.equal(['A.cameras.X']);
+    });
+
     it('should ignore device objects at other depths', () => {
         const cards = planCards(
             {

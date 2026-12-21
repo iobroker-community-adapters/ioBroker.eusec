@@ -28,8 +28,8 @@ describe('io-package.json', () => {
         expect(ioPackage.common.stopTimeout).to.be.a('number').and.to.be.at.least(3000);
     });
 
-    // The Device Manager tab renders the dm-gui-components admin bundles; older ones lack what the
-    // cards use (see freekiosk/docs/DEVICE_MANAGER.md, "Admin minimum").
+    // The Device Manager tab renders the dm-gui-components that admin bundles; before 7.8.21 they
+    // lack the card features the cards use.
     it('should require an admin with the Device Manager the cards need', () => {
         expect(ioPackage.common.globalDependencies).to.deep.include({ admin: '>=7.8.21' });
     });

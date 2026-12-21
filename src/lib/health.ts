@@ -11,6 +11,17 @@ import { GO2RTC_HEALTHY_RUNTIME } from './go2rtc';
 export const GO2RTC_FAILING_RESTARTS = 3;
 /** Clients named in the finding about the https certificate; the rest are counted. */
 export const REFUSED_CLIENTS_NAMED = 5;
+/** A refusal of the https certificate counts for this long; later the client has accepted it or stopped asking. */
+export const CERTIFICATE_REFUSED_WINDOW = 15 * 60 * 1000;
+
+/**
+ * @param lastRefusal Time of the last refusal per client
+ * @param now Current time in ms
+ * @returns The clients that refused within CERTIFICATE_REFUSED_WINDOW; a time in the future counts as recent
+ */
+export function recentlyRefused(lastRefusal: ReadonlyMap<string, number>, now: number): string[] {
+    return [...lastRefusal].filter(([, time]) => now - time < CERTIFICATE_REFUSED_WINDOW).map(([client]) => client);
+}
 
 interface Text {
     en: string;
@@ -59,7 +70,7 @@ export interface HealthStatus {
     onDemandError: string | undefined;
     /** Clip devices are configured, but go2rtc is not available. */
     clipsWithoutGo2rtc: boolean;
-    /** Clients that refused the certificate of the https player since the adapter started. */
+    /** Clients that refused the certificate of the https player recently (see recentlyRefused). */
     refusedClients: string[];
 }
 
@@ -201,8 +212,8 @@ export function healthFindings(status: HealthStatus): HealthFinding[] {
                 de: 'Zertifikat des https-Players abgelehnt',
             },
             message: {
-                en: `These devices refused the certificate of the https player since the adapter started: ${clientList(status.refusedClients, 'and', 'more')}. Open a player URL once in the browser of each device and accept the certificate, or choose a certificate the devices trust.`,
-                de: `Diese Geräte haben seit dem Start des Adapters das Zertifikat des https-Players abgelehnt: ${clientList(status.refusedClients, 'und', 'weitere')}. Abhilfe: auf jedem Gerät einmal eine Player-URL im Browser öffnen und das Zertifikat akzeptieren, oder ein Zertifikat wählen, dem die Geräte vertrauen.`,
+                en: `These devices refused the certificate of the https player in the last 15 minutes: ${clientList(status.refusedClients, 'and', 'more')}. Open a player URL once in the browser of each device and accept the certificate, or choose a certificate the devices trust.`,
+                de: `Diese Geräte haben in den letzten 15 Minuten das Zertifikat des https-Players abgelehnt: ${clientList(status.refusedClients, 'und', 'weitere')}. Abhilfe: auf jedem Gerät einmal eine Player-URL im Browser öffnen und das Zertifikat akzeptieren, oder ein Zertifikat wählen, dem die Geräte vertrauen.`,
             },
         });
     }

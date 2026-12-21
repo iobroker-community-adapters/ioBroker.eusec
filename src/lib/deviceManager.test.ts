@@ -48,7 +48,7 @@ function objects(): Record<string, Obj> {
 
 class FakeHost implements DeviceHost {
     public readonly namespace = NS;
-    public readonly language = 'en';
+    public language = 'en';
     public objects = objects();
     public readonly states: Record<string, ioBroker.State> = {
         'T8010.station.guard_mode': state(1),
@@ -356,6 +356,18 @@ describe('deviceManager => details', () => {
         expect(shown.homebase.data).to.equal('HomeBase');
         expect(shown.player.data).to.equal('http://host:1984/stream.html?src=T8114');
         expect(shown.rtsp.data).to.equal('rtsp://host:8554/T8114');
+    });
+
+    it('should show the HomeBase name as text when the folder name is translated', async () => {
+        const { host, dm } = setup();
+        host.objects[`${NS}.T8010`].common.name = { en: 'Home', de: 'Zuhause', fr: '' };
+        expect(items(await dm.getDeviceDetails('T8114')).homebase.data).to.equal('Home');
+        host.language = 'de';
+        expect(items(await dm.getDeviceDetails('T8114')).homebase.data).to.equal('Zuhause');
+        host.language = 'fr';
+        expect(items(await dm.getDeviceDetails('T8114')).homebase.data).to.equal('Home');
+        host.objects[`${NS}.T8010`].common.name = { fr: '', es: 'Casa' };
+        expect(items(await dm.getDeviceDetails('T8114')).homebase.data).to.equal('Casa');
     });
 
     it('should show no HomeBase and no URLs for a HomeBase', async () => {

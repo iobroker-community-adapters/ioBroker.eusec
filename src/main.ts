@@ -83,6 +83,7 @@ import {
     httpsPortProblem,
     pickHostAddress,
     rememberRefusedClient,
+    TLS_REFUSED_CLIENTS_MAX,
     streamToGo2rtcFailed,
     tlsHandshakeClient,
 } from './lib/go2rtc';
@@ -123,7 +124,7 @@ import {
 } from './lib/deviceChoices';
 import { EusecDeviceManager } from './lib/deviceManager';
 import { GO2RTC_VERSION, provideGo2rtc } from './lib/go2rtcBinary';
-import { healthFindings, type HealthStatus } from './lib/health';
+import { healthFindings, recentlyRefused, type HealthStatus } from './lib/health';
 import { parseTalkbackSource, pipeToTalkback, talkbackFfmpegArgs, waitForDeviceEvent } from './lib/talkback';
 import { registerUsedResource } from './lib/usedResources';
 
@@ -188,6 +189,8 @@ export class euSec extends Adapter {
     private httpsPort: number | undefined = undefined;
     /** Clients that refused the certificate of the https player, told about once each. */
     private readonly tlsRefusedClients = new Set<string>();
+    /** Time of the last refusal per client, for the Health finding; capped like the set. */
+    private readonly tlsLastRefusal = new Map<string, number>();
     private clipConfig: ClipConfig = { devices: [], duration: 15, keep: 10 };
     /** Devices whose on-demand stop waits for the end of their talkback. */
     private readonly stopsAfterTalkback = new Set<string>();
@@ -622,7 +625,7 @@ export class euSec extends Adapter {
                         await this.onDemand.listen();
                     } catch (error) {
                         this.logger.error('Livestreams on demand are unavailable', error);
-                        this.onDemandError = error instanceof Error ? error.message : String(error);
+                        this.onDemandError = (error instanceof Error && error.message) || String(error);
                         this.onDemand = undefined;
                     }
                 }
@@ -761,6 +764,13 @@ export class euSec extends Adapter {
                 return;
             }
             this.log.debug(`go2rtc: ${line}`);
+            if (handshake.certificateRefused) {
+                this.tlsLastRefusal.delete(handshake.client);
+                this.tlsLastRefusal.set(handshake.client, Date.now());
+                if (this.tlsLastRefusal.size > TLS_REFUSED_CLIENTS_MAX) {
+                    this.tlsLastRefusal.delete(this.tlsLastRefusal.keys().next().value as string);
+                }
+            }
             if (handshake.certificateRefused && rememberRefusedClient(this.tlsRefusedClients, handshake.client)) {
                 this.log.warn(
                     `The device at ${handshake.client} does not accept the certificate of the https player. Open a player URL once in the browser of that device and accept the certificate, or choose a certificate it trusts`,
@@ -1060,7 +1070,7 @@ export class euSec extends Adapter {
                     go2rtcRunningForMs: this.go2rtcProcess ? Date.now() - this.go2rtcStartedAt : undefined,
                     onDemandError: this.onDemandError,
                     clipsWithoutGo2rtc: this.clipsWithoutGo2rtc,
-                    refusedClients: [...this.tlsRefusedClients],
+                    refusedClients: recentlyRefused(this.tlsLastRefusal, Date.now()),
                 });
                 this.sendTo(obj.from, obj.command, { findings }, obj.callback);
             }
@@ -2189,7 +2199,11 @@ export class euSec extends Adapter {
         return deviceListsLoaded(this.eufy);
     }
 
-    /** Device Manager: livestreams start on demand, the player starts them itself. */
+    /**
+     * Device Manager: livestreams start on demand, the player starts them itself. Deliberately reads
+     * the setting, not `this.onDemand`: without go2rtc there is no player, so hiding start and stop is
+     * right, and during startup the buttons do not flicker.
+     */
     public onDemandStreams(): boolean {
         return !!this.config.livestreamOnDemand && this.onDemandError === undefined;
     }
@@ -2201,7 +2215,7 @@ export class euSec extends Adapter {
      * @returns The URL, undefined without go2rtc
      */
     public playerUrlOf(serial: string): string | undefined {
-        return this.go2rtcStatus === 'missing'
+        return !this.go2rtcPath
             ? undefined
             : this.playerUrl(go2rtcStreamName(serial, parseSerialList(this.config.compatStreamDevices)));
     }
@@ -2213,7 +2227,7 @@ export class euSec extends Adapter {
      * @returns The URL, undefined without go2rtc
      */
     public rtspUrlOf(serial: string): string | undefined {
-        return this.go2rtcStatus === 'missing'
+        return !this.go2rtcPath
             ? undefined
             : buildRtspUrl(
                   this.config.hostname,

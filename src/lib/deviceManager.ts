@@ -100,7 +100,7 @@ export class EusecDeviceManager extends DeviceManagement<AdapterInstance & Devic
                 ['software', ui('Software version'), await this.text(`${card.object}.software_version`)],
             ];
             if (card.homebase !== undefined) {
-                rows.push(['homebase', ui('HomeBase'), card.homebase]);
+                rows.push(['homebase', ui('HomeBase'), this.plainText(card.homebase)]);
             }
             if (card.livestream) {
                 rows.push(['player', ui('Player URL'), this.adapter.playerUrlOf(card.id)]);
@@ -271,6 +271,19 @@ export class EusecDeviceManager extends DeviceManagement<AdapterInstance & Devic
     private async text(id: string): Promise<string | undefined> {
         const val = (await this.adapter.getStateAsync(id))?.val;
         return val === null || val === undefined || val === '' ? undefined : String(val);
+    }
+
+    /** A name as plain text: the system language, else English, else the first non-empty text. */
+    private plainText(value: ioBroker.StringOrTranslated): string {
+        if (typeof value === 'string') {
+            return value;
+        }
+        const texts = value as Record<string, string | undefined>;
+        return (
+            [texts[this.adapter.language ?? 'en'], texts.en, ...Object.values(texts)].find(
+                text => typeof text === 'string' && text.trim(),
+            ) ?? ''
+        );
     }
 
     /** An error answer for a control, in the system language: dm-gui shows a plain text there. */

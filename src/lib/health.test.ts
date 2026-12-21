@@ -1,7 +1,14 @@
 import { expect } from 'chai';
 
 import { GO2RTC_HEALTHY_RUNTIME } from './go2rtc';
-import { GO2RTC_FAILING_RESTARTS, healthFindings, REFUSED_CLIENTS_NAMED, type HealthStatus } from './health';
+import {
+    CERTIFICATE_REFUSED_WINDOW,
+    GO2RTC_FAILING_RESTARTS,
+    healthFindings,
+    recentlyRefused,
+    REFUSED_CLIENTS_NAMED,
+    type HealthStatus,
+} from './health';
 
 const healthy: HealthStatus = {
     namespace: 'eusec.0',
@@ -148,5 +155,33 @@ describe('health => healthFindings', () => {
                 expect(text.de, finding.check).to.be.a('string').and.not.equal('');
             }
         }
+    });
+});
+
+describe('health => recentlyRefused', () => {
+    const now = 10_000_000;
+    const refused = (...times: number[]): Map<string, number> =>
+        new Map(times.map((time, index) => [`client${index}`, time]));
+
+    it('should report a refusal one millisecond inside the window', () => {
+        expect(recentlyRefused(refused(now - CERTIFICATE_REFUSED_WINDOW + 1), now)).to.deep.equal(['client0']);
+    });
+
+    it('should not report a refusal exactly at the window', () => {
+        expect(recentlyRefused(refused(now - CERTIFICATE_REFUSED_WINDOW), now)).to.deep.equal([]);
+    });
+
+    it('should report only the recent clients', () => {
+        expect(recentlyRefused(refused(now - 1000, now - CERTIFICATE_REFUSED_WINDOW - 1), now)).to.deep.equal([
+            'client0',
+        ]);
+    });
+
+    it('should report nothing for an empty map', () => {
+        expect(recentlyRefused(new Map(), now)).to.deep.equal([]);
+    });
+
+    it('should report a refusal in the future (clock jump)', () => {
+        expect(recentlyRefused(refused(now + 60_000), now)).to.deep.equal(['client0']);
     });
 });

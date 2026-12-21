@@ -140,7 +140,17 @@ export function planCards(snapshot: ObjectSnapshot, onDemand: boolean): CardPlan
             reboot: own ? has(`${station}.reboot`) : undefined,
         });
     }
-    return cards;
+    // dm-utils rejects a card ID twice. Objects of a removed device can stay (custom settings), so
+    // a device moved between HomeBases may exist below two stations: prefer the one whose station
+    // still has a station object, else the first in the order above.
+    const winners = new Map<string, CardPlan>();
+    for (const entry of cards) {
+        const kept = winners.get(entry.id);
+        if (!kept || (!stations.has(kept.stationSerial) && stations.has(entry.stationSerial))) {
+            winners.set(entry.id, entry);
+        }
+    }
+    return cards.filter(entry => winners.get(entry.id) === entry);
 }
 
 /**
