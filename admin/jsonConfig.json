@@ -2,6 +2,21 @@
     "type": "tabs",
     "i18n": true,
     "items": {
+        "devicesTab": {
+            "type": "panel",
+            "label": "Devices",
+            "items": {
+                "_dm": {
+                    "type": "deviceManager",
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12,
+                    "style": { "width": "100%", "height": "100%", "overflow": "hidden" }
+                }
+            }
+        },
         "mainTab": {
             "type": "panel",
             "label": "Main settings",

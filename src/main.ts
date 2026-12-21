@@ -5,6 +5,7 @@
 // The adapter-core module gives you access to the core ioBroker functions
 // you need to create an adapter
 import { Adapter, type AdapterOptions, getAbsoluteInstanceDataDir } from '@iobroker/adapter-core';
+import * as I18n from '@iobroker/adapter-core/i18n';
 import * as path from 'node:path';
 import {
     type Camera,
@@ -120,6 +121,7 @@ import {
     type DeviceChoice,
     type DeviceChoiceKind,
 } from './lib/deviceChoices';
+import { EusecDeviceManager } from './lib/deviceManager';
 import { GO2RTC_VERSION, provideGo2rtc } from './lib/go2rtcBinary';
 import { healthFindings, type HealthStatus } from './lib/health';
 import { parseTalkbackSource, pipeToTalkback, talkbackFfmpegArgs, waitForDeviceEvent } from './lib/talkback';
@@ -165,6 +167,8 @@ export class euSec extends Adapter {
     private onDemandError: string | undefined = undefined;
     /** Clip devices are configured, but go2rtc is not available. */
     private clipsWithoutGo2rtc = false;
+    /** Cards of admin's Device Manager; answers dm:* messages itself. */
+    private deviceManager: EusecDeviceManager | undefined = undefined;
     private terminating = false;
     /** Running talkbacks by device serial; aborting one stops its encoder. */
     private readonly talkbacks = new Map<string, AbortController>();
@@ -286,6 +290,9 @@ export class euSec extends Adapter {
             native: {},
         });
         await this.setStateAsync('info.mqtt_connection', { val: false, ack: true });
+        // Before the cloud login, so the Device Manager answers while a captcha or code is pending.
+        await I18n.init(path.join(__dirname, '..', 'admin'), this);
+        this.deviceManager = new EusecDeviceManager(this);
 
         try {
             const connection = await this.getStatesAsync('*.connection');
@@ -2175,6 +2182,44 @@ export class euSec extends Adapter {
             this.clearTimeout(timeout);
         }
         this.livestreamTimeouts.delete(device_sn);
+    }
+
+    /** Device Manager: the device lists are loaded from the eufy cloud, so a command can run. */
+    public cloudReady(): boolean {
+        return deviceListsLoaded(this.eufy);
+    }
+
+    /** Device Manager: livestreams start on demand, the player starts them itself. */
+    public onDemandStreams(): boolean {
+        return !!this.config.livestreamOnDemand && this.onDemandError === undefined;
+    }
+
+    /**
+     * Device Manager: player URL of a device, as on the tab "Streams".
+     *
+     * @param serial Serial number of the device
+     * @returns The URL, undefined without go2rtc
+     */
+    public playerUrlOf(serial: string): string | undefined {
+        return this.go2rtcStatus === 'missing'
+            ? undefined
+            : this.playerUrl(go2rtcStreamName(serial, parseSerialList(this.config.compatStreamDevices)));
+    }
+
+    /**
+     * Device Manager: RTSP URL of a device, as on the tab "Streams".
+     *
+     * @param serial Serial number of the device
+     * @returns The URL, undefined without go2rtc
+     */
+    public rtspUrlOf(serial: string): string | undefined {
+        return this.go2rtcStatus === 'missing'
+            ? undefined
+            : buildRtspUrl(
+                  this.config.hostname,
+                  this.config.go2rtc_rtsp_port,
+                  go2rtcStreamName(serial, parseSerialList(this.config.compatStreamDevices)),
+              );
     }
 
     /**

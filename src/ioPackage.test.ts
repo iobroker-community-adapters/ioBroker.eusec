@@ -28,6 +28,18 @@ describe('io-package.json', () => {
         expect(ioPackage.common.stopTimeout).to.be.a('number').and.to.be.at.least(3000);
     });
 
+    // The Device Manager tab renders the dm-gui-components admin bundles; older ones lack what the
+    // cards use (see freekiosk/docs/DEVICE_MANAGER.md, "Admin minimum").
+    it('should require an admin with the Device Manager the cards need', () => {
+        expect(ioPackage.common.globalDependencies).to.deep.include({ admin: '>=7.8.21' });
+    });
+
+    it('should open the instance settings on the Device Manager tab', () => {
+        const jsonConfig = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
+        const [firstTab] = Object.values<{ items: Record<string, { type: string }> }>(jsonConfig.items);
+        expect(Object.values(firstTab.items).map(item => item.type)).to.deep.equal(['deviceManager']);
+    });
+
     // js-controller replaces array attributes of an instance's common with the ones from
     // io-package.json on every upgrade. That is what removes --security-revert=CVE-2023-46809,
     // which adapter 2.x and older set and which keeps node 22 and newer from starting the instance.
