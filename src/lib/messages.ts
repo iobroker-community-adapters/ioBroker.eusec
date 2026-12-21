@@ -130,3 +130,13 @@ export const handleMessage = async (
         return response(false, errorMessage);
     }
 };
+
+/**
+ * The Device Manager of admin sends `dm:*` commands, which dm-utils answers itself. The adapter
+ * must not answer them a second time.
+ *
+ * @param command The command of a message
+ * @returns true for a command of the Device Manager
+ */
+export const isDeviceManagerCommand = (command: unknown): boolean =>
+    typeof command === 'string' && command.startsWith('dm:');

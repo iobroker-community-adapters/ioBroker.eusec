@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { CommandName, DeviceNotFoundError, StationNotFoundError } from 'eufy-security-client';
 
-import { handleMessage, type MessageTarget } from './messages';
+import { handleMessage, isDeviceManagerCommand, type MessageTarget } from './messages';
 
 interface Calls {
     chime: unknown[];
@@ -154,5 +154,18 @@ describe('messages => other commands', () => {
         const log = { debug: () => {}, warn: () => {}, error: () => {} };
         const result = await handleMessage(eufy, 'pollRefresh', {}, log);
         expect(result.result).to.equal('Error during processing of received message: TypeError - offline');
+    });
+});
+
+describe('messages => isDeviceManagerCommand', () => {
+    it('should recognise the commands of the device manager', () => {
+        expect(isDeviceManagerCommand('dm:instanceInfo')).to.equal(true);
+        expect(isDeviceManagerCommand('dm:deviceAction')).to.equal(true);
+    });
+
+    it('should leave every other command to the adapter', () => {
+        for (const command of ['dmx', 'DM:instanceInfo', 'streamOverview', 'getHealth', '', undefined, null, 42]) {
+            expect(isDeviceManagerCommand(command), String(command)).to.equal(false);
+        }
     });
 });

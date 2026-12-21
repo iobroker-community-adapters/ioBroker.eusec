@@ -61,7 +61,7 @@ import {
     toStateValue,
     WRITE_CONFIRM_TIMEOUT_MS,
 } from './lib/utils';
-import { handleMessage } from './lib/messages';
+import { handleMessage, isDeviceManagerCommand } from './lib/messages';
 import type { PersistentData } from './lib/interfaces';
 import { describePictureData, getPictureExtension, isStoredPicture, schedulePictureOverP2P } from './lib/picture';
 import { ioBrokerLogger } from './lib/log';
@@ -1037,6 +1037,10 @@ export class euSec extends Adapter {
      * @param obj
      */
     private async onMessage(obj: ioBroker.Message): Promise<void> {
+        // Answered by dm-utils, which listens to the message event itself.
+        if (typeof obj === 'object' && isDeviceManagerCommand(obj.command)) {
+            return;
+        }
         // Page "Health" of admin 8.4.0 and later; answered from memory, admin waits only 10 s.
         if (typeof obj === 'object' && obj.command === 'getHealth') {
             if (obj.callback) {
