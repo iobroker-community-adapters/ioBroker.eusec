@@ -154,6 +154,7 @@
     "tier": 2,
     "messagebox": true,
     "supportedMessages": {
+      "deviceManager": true,
       "health": true
     },
     "stopBeforeUpdate": true,

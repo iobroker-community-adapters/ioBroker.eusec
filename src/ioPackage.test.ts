@@ -34,6 +34,11 @@ describe('io-package.json', () => {
         expect(ioPackage.common.globalDependencies).to.deep.include({ admin: '>=7.8.21' });
     });
 
+    // admin lists only instances with this flag in its Device Manager (Drawer, ConfigManager).
+    it('should announce the Device Manager to admin', () => {
+        expect(ioPackage.common.supportedMessages).to.deep.include({ deviceManager: true, health: true });
+    });
+
     it('should open the instance settings on the Device Manager tab', () => {
         const jsonConfig = JSON.parse(readFileSync(join(__dirname, '..', 'admin', 'jsonConfig.json'), 'utf-8'));
         const [firstTab] = Object.values<{ items: Record<string, { type: string }> }>(jsonConfig.items);
