@@ -1001,6 +1001,110 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         });
     });
 
+    describe('local lookup answered by another device', () => {
+        const OWN = 'AAAAAAA-000001-BBBBB';
+        const LOOKUP_TIMEOUT = 40;
+        // Runs the library's real connect() and message handler; only the socket is replaced.
+        type LookupSession = Pick<P2PClientProtocol, 'connect' | 'isConnecting' | 'on' | 'removeAllListeners'> & {
+            handleMsg: (message: Buffer, from: { address: string; port: number }) => void;
+            sendMessage: () => Promise<void>;
+            _connect: (address: { host: string; port: number }, p2pDid: string) => void;
+            _disconnected: () => void;
+            _clearLookup2RetryTimeout: () => void;
+            socket: object;
+            dskKey: string;
+            MAX_LOOKUP_TIMEOUT: number;
+        };
+        const answer = (p2pDid: string): Buffer => {
+            const [prefix, number, suffix] = p2pDid.split('-');
+            const message = Buffer.alloc(24);
+            message.writeUInt16BE(0xf141, 0);
+            message.write(prefix, 4);
+            message.writeUInt32BE(Number(number), 12);
+            message.write(suffix, 16);
+            return message;
+        };
+        const neighbour = { address: '192.0.2.5', port: 32108 };
+        const wait = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+        const sessions: LookupSession[] = [];
+
+        const search = async (): Promise<{ session: LookupSession; timeouts: () => number; found: string[] }> => {
+            const rawStation = { station_sn: 'T8113N1234', p2p_did: OWN, app_conn: '' };
+            const session = new P2PClientProtocol(
+                rawStation as unknown as StationListResponse,
+                {} as HTTPApi,
+            ) as unknown as LookupSession;
+            const found: string[] = [];
+            let timeouts = 0;
+            Object.assign(session, {
+                // The library's updateRawStation() is replaced for these tests.
+                rawStation,
+                dskKey: 'key',
+                MAX_LOOKUP_TIMEOUT: LOOKUP_TIMEOUT,
+                sendMessage: () => Promise.resolve(),
+                _connect: (address: { host: string }) => found.push(address.host),
+                socket: {
+                    bind: (_port: number, listening: () => void) => listening(),
+                    setRecvBufferSize: () => undefined,
+                    setBroadcast: () => undefined,
+                },
+            });
+            session.on('timeout', () => timeouts++);
+            sessions.push(session);
+            await session.connect('192.0.2.255');
+            return { session, timeouts: () => timeouts, found };
+        };
+
+        afterEach(() => {
+            for (const session of sessions.splice(0)) {
+                session.removeAllListeners();
+                session._disconnected();
+                session._clearLookup2RetryTimeout();
+            }
+        });
+
+        it('should still end the search, so the station reconnects', async () => {
+            const { session, timeouts, found } = await search();
+            session.handleMsg(answer('CCCCCCC-000002-DDDDD'), neighbour);
+            session.handleMsg(answer('AAAAAAA-000002-BBBBB'), neighbour);
+            expect(session.isConnecting(), 'while searching').to.equal(true);
+            await wait(LOOKUP_TIMEOUT * 3);
+            expect(timeouts(), 'timeout events').to.equal(1);
+            expect(session.isConnecting(), 'after the timeout').to.equal(false);
+            expect(found).to.deep.equal([]);
+            await session.connect('192.0.2.255');
+            expect(session.isConnecting(), 'next attempt').to.equal(true);
+            expect(messages.filter(message => message.includes('answered the local search'))).to.have.length(1);
+        });
+
+        it('should connect to the station when it answers after another device', async () => {
+            const { session, timeouts, found } = await search();
+            session.handleMsg(answer('CCCCCCC-000002-DDDDD'), neighbour);
+            session.handleMsg(answer(OWN), { address: '192.0.2.7', port: 32108 });
+            await wait(LOOKUP_TIMEOUT * 3);
+            expect(found).to.deep.equal(['192.0.2.7']);
+            expect(timeouts(), 'the search is over').to.equal(0);
+        });
+
+        it('should ignore an answer that is too short to hold an ID', async () => {
+            const { session, timeouts, found } = await search();
+            for (const length of [4, 12, 15, 23]) {
+                session.handleMsg(answer(OWN).subarray(0, length), neighbour);
+            }
+            await wait(LOOKUP_TIMEOUT * 3);
+            expect(found).to.deep.equal([]);
+            expect(timeouts()).to.equal(1);
+        });
+
+        it('should hand on every other message', async () => {
+            const { session } = await search();
+            const pong = Buffer.from([0xf1, 0xe1, 0, 0]);
+            session.handleMsg(pong, neighbour);
+            expect((session as unknown as { lastPong: number | null }).lastPong).to.be.a('number');
+            expect(() => session.handleMsg(Buffer.alloc(0), neighbour)).not.to.throw();
+        });
+    });
+
     describe('HomeBase 3 download', () => {
         const stationSerial = 'T8030P0000000000';
         const recording = '/zx/hdd_data1/Camera04/202612/20261210082247/20261210082247.zxvideo';

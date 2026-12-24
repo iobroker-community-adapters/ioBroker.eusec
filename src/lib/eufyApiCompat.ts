@@ -22,6 +22,7 @@
  * 13. Event picture size: the library's size detection misses the width of stacked and portrait pictures - same.
  * 14. RTSP livestream status: a station reports it for a channel without device, logged as an error each time - same.
  * 15. HomeBase chime: a doorbell that is its own station gets chime states that it refuses or ignores - same.
+ * 16. Local lookup: the answer of another device ends the search for a station without a new attempt - same.
  *
  * ## 1. Success code
  *
@@ -293,6 +294,21 @@
  *
  * Remove this shim once the HomeBase chime of such a doorbell can be set; that needs the app's
  * command to the HomeBase 3.
+ *
+ * ## 16. Local lookup answered by another device
+ *
+ * To connect to a station, the library also asks the local network for it, by broadcast when it has
+ * no address, and every Eufy device there answers with its own P2P ID. The library clears the 20
+ * second timeout of the search on any answer and compares the ID only afterwards. After the answer
+ * of another device nothing ends the search any more: the session counts as connecting for good,
+ * and connect() does nothing while it does. Only the cloud lookup goes on, and it cannot succeed
+ * with an expired DSK key that could not be renewed. After a network outage at night a camera so
+ * stayed without connection until the adapter restarted 17 hours later, while detections still
+ * arrived by push (forum topic 85382 #117). The shim drops the answers of other devices, so the
+ * timeout ends the search and the library schedules the next attempt, which also renews the key.
+ *
+ * Remove this shim once the library compares the ID before it clears the timeout; development has
+ * ended, so most likely never.
  */
 
 import {
@@ -532,6 +548,23 @@ export const watchPushConnection = (warn: (message: string) => void): { connect:
             connected = false;
         },
     };
+};
+
+/** Header of the answer to a local lookup; the library does not export its message types. */
+const LOCAL_LOOKUP_RESPONSE = Buffer.from([0xf1, 0x41]);
+
+/**
+ * P2P ID in the answer to a local lookup, read like the library does.
+ *
+ * @param message The message as received
+ * @returns e.g. "ABCDEFG-012345-HIJKL", undefined if the message is too short to hold an ID
+ */
+const lookupResponseId = (message: Buffer): string | undefined => {
+    if (message.length < 24) {
+        return undefined;
+    }
+    const text = (start: number, end: number): string => message.toString('utf8', start, end).replace(/\0+$/, '');
+    return `${text(4, 12)}-${String(message.readUInt32BE(12)).padStart(6, '0')}-${text(16, 24)}`;
 };
 
 let patched = false;
@@ -920,4 +953,33 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
             );
         };
     }
+
+    // 16. Keep the timeout of a station search when another device answers the local lookup.
+    // The handler is private in the typings; the library calls it through `this` for every message.
+    type LookupSession = {
+        connected: boolean;
+        handleMsg: (message: Buffer, sender: { address: string; port: number }) => void;
+        rawStation: { station_sn: string; p2p_did: string };
+    };
+    const lookupSession = P2PClientProtocol.prototype as unknown as LookupSession;
+    const originalHandleMsg = lookupSession.handleMsg;
+    let reportedForeignLookup = false;
+
+    lookupSession.handleMsg = function (this: LookupSession, message, sender): void {
+        // A connected session ignores these answers itself.
+        if (
+            this.connected ||
+            !message.subarray(0, 2).equals(LOCAL_LOOKUP_RESPONSE) ||
+            lookupResponseId(message) === this.rawStation.p2p_did
+        ) {
+            originalHandleMsg.call(this, message, sender);
+            return;
+        }
+        if (!reportedForeignLookup) {
+            reportedForeignLookup = true;
+            log(
+                `Another device answered the local search for station ${this.rawStation.station_sn}. The library would stop trying to reach the station; the adapter ignores such answers, so it keeps trying.`,
+            );
+        }
+    };
 };
