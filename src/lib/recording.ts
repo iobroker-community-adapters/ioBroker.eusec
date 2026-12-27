@@ -14,6 +14,7 @@ import {
     runFfmpeg,
     type ClipProcess,
 } from './clip';
+import { ELD_INPUT_ARGS, createEldMuxer, isEldAudio } from './eldAudio';
 
 /**
  * HomeBase 3 recordings: after a detection push, the station's own recording of the event is
@@ -108,6 +109,7 @@ export const detectionClipSource = (
  * @param input Raw files, codec, frame rate and output file
  * @param input.video Raw video file
  * @param input.audio Raw audio file, undefined if the recording has no audio
+ * @param input.eld Whether the audio file is AAC-ELD wrapped by createEldMuxer(), which is converted
  * @param input.h265 Whether the video is H.265
  * @param input.fps Frame rate from the download's metadata; 15 if not a number from 1 to 60
  * @param input.output Output file
@@ -116,6 +118,7 @@ export const detectionClipSource = (
 export const buildMuxArgs = (input: {
     video: string;
     audio?: string;
+    eld?: boolean;
     h265: boolean;
     fps?: number;
     output: string;
@@ -131,9 +134,10 @@ export const buildMuxArgs = (input: {
         String(fps),
         '-i',
         input.video,
-        ...(input.audio ? ['-f', 'aac', '-i', input.audio] : []),
+        ...(input.audio ? [...(input.eld ? ELD_INPUT_ARGS : ['-f', 'aac']), '-i', input.audio] : []),
         '-c',
         'copy',
+        ...(input.audio && input.eld ? ['-c:a', 'aac', '-b:a', '48k'] : []),
         '-movflags',
         '+faststart',
         '-f',
@@ -233,6 +237,7 @@ export interface RecordingStation {
 /** Metadata the station sends before the streams. */
 export interface RecordingMetadata {
     videoCodec: number;
+    audioCodec?: number;
     videoFPS: number;
 }
 /** Listener of the library's events. */
@@ -601,7 +606,7 @@ export class RecordingDownloader {
             // destroys them right after the download ends, so a paused stream would lose the end of the
             // recording. The file stream buffers instead while the disk is slower than the HomeBase, which
             // MAX_RECORDING_BYTES bounds.
-            const store = (source: Readable, kind: keyof RawFiles): void => {
+            const store = (source: Readable, kind: keyof RawFiles, wrap = (chunk: Buffer): Buffer => chunk): void => {
                 let out: WriteStream | undefined;
                 source.on('data', (chunk: Buffer) => {
                     if (done) {
@@ -625,7 +630,7 @@ export class RecordingDownloader {
                         files.push(out);
                     }
                     written[kind] += chunk.length;
-                    out.write(chunk);
+                    out.write(wrap(chunk));
                 });
             };
             const onCommand = (
@@ -656,7 +661,8 @@ export class RecordingDownloader {
                 meta = metadata;
                 armTransfer();
                 store(videoStream, 'video');
-                store(audioStream, 'audio');
+                // Only the chunks tell where a unit of AAC-ELD ends, so it is wrapped before it is stored.
+                store(audioStream, 'audio', isEldAudio(metadata.audioCodec) ? createEldMuxer() : undefined);
             };
             const onFinish = (_s: unknown, d: RecordingDevice): void => {
                 if (d.getSerial() !== device.getSerial()) {
@@ -679,15 +685,32 @@ export class RecordingDownloader {
         if (this.closed) {
             throw new Error('the adapter is stopping');
         }
-        await this.mux(
+        const eld = isEldAudio(transfer.meta?.audioCodec);
+        const args = (audio?: string): string[] =>
             buildMuxArgs({
                 video: raw.video,
-                audio: transfer.audio > 0 ? raw.audio : undefined,
+                audio,
+                eld,
                 h265: transfer.meta?.videoCodec === VideoCodec.H265,
                 fps: transfer.meta?.videoFPS,
                 output: part,
-            }),
-        );
+            });
+        if (transfer.audio > 0 && eld) {
+            try {
+                await this.mux(args(raw.audio));
+            } catch (error) {
+                if (this.closed) {
+                    throw error;
+                }
+                // The picture must not be lost with sound ffmpeg cannot convert.
+                this.hooks.log.warn(
+                    `The sound of a recording cannot be converted, it is saved without: ${String(error)}`,
+                );
+                await this.mux(args());
+            }
+        } else {
+            await this.mux(args(transfer.audio > 0 ? raw.audio : undefined));
+        }
         if ((await fs.stat(part)).size === 0) {
             throw new Error('ffmpeg wrote an empty file');
         }

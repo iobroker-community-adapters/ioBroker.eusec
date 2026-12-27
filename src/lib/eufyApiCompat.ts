@@ -132,6 +132,14 @@
  * (`isOutdoorPanAndTiltCamera()`). Its params for notification types (6027), motion detection type
  * (1252) and auto night vision (1013) have no state.
  *
+ * The Video Doorbell S4 (T8215, type 97, iobroker-community-adapters/ioBroker.eusec#217) is handled
+ * as a Video Doorbell C31 (type 96). Behind a HomeBase 3 the library starts the livestream of a C31
+ * with the generic request, and another project reports livestream, ring and battery of an S4 working
+ * with exactly that request (keesmod/ha-eufy-cam#252). The E340 (type 94) would get a different one.
+ *
+ * Known limit: not confirmed with this adapter. Which C31 settings the S4 accepts is unknown until its
+ * params are posted. Its AAC-ELD sound is converted, see eldAudio.ts.
+ *
  * ## 6. Kept P2P connection
  *
  * The library marks every device type with a battery as an energy saving device and closes its P2P
@@ -309,6 +317,16 @@
  *
  * Remove this shim once the library compares the ID before it clears the timeout; development has
  * ended, so most likely never.
+ *
+ * ## 17. Siren T8970
+ *
+ * The library creates an `UnknownDevice` for the siren (type 21, #217) and knows none of its
+ * commands. The shim gives it the command to trigger and reset an alarm sound, which the adapter
+ * creates two buttons from, and sends the commands of the eufy app for them, see siren.ts. The
+ * device stays an `UnknownDevice`. Its params, their changes and what the station reports about it
+ * are logged, because states for alarm, battery and volume need values from a real siren.
+ *
+ * Known limit: confirmed by another project on a HomeBase 2 only.
  */
 
 import {
@@ -320,6 +338,7 @@ import {
     HTTPApi,
     MegaHTTPApi,
     P2PClientProtocol,
+    P2PDataType,
     PropertyName,
     ResponseErrorCode,
     Station,
@@ -335,6 +354,7 @@ import type {
     StationListResponse,
 } from 'eufy-security-client';
 
+import { SirenLog, buildSirenCommand, isSiren, type SirenMessage } from './siren';
 import { V2_DECODER, detectV2Picture, isFixedSizeV2Picture, redecodeV2Picture } from './picture';
 
 /** Client options the adapter always passes to EufySecurity.initialize() - see section 4 above. */
@@ -352,6 +372,7 @@ interface DeviceTypeSubstitute {
 const DEVICE_TYPE_SUBSTITUTES: Readonly<Record<number, DeviceTypeSubstitute>> = {
     10031: { type: DeviceType.SOLO_CAMERA_SPOTLIGHT_1080, issue: 156 }, // eufyCam C31 (T817L)
     10037: { type: DeviceType.CAMERA_S4, issue: 198 }, // eufyCam C37 (T814X)
+    97: { type: DeviceType.BATTERY_DOORBELL_C31, issue: 217 }, // Video Doorbell S4 (T8215)
 };
 
 /** Properties of the substitute type that a device model has no param for, by model. */
@@ -644,6 +665,8 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
         return originalCall.call(this, host, path, payload);
     };
 
+    const sirenLog = new SirenLog(log);
+
     // 5. Give devices the library does not know a type it can handle.
     const originalGetDeviceList = HTTPApi.prototype.getDeviceList;
     const originalGetStationList = HTTPApi.prototype.getStationList;
@@ -684,6 +707,7 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
 
     HTTPApi.prototype.getDeviceList = async function (): Promise<DeviceListResponse[]> {
         const devices = removeExcluded(await originalGetDeviceList.call(this));
+        sirenLog.devices(devices);
         const substituted = substituteDeviceTypes(devices);
         reportSubstitutes(substituted);
         for (const device of substituted) {
@@ -981,5 +1005,75 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
                 `Another device answered the local search for station ${this.rawStation.station_sn}. The library would stop trying to reach the station; the adapter ignores such answers, so it keeps trying.`,
             );
         }
+    };
+
+    // 17. Trigger and stop the siren T8970, and log what is known about it.
+    const originalGetCommands = Device.prototype.getCommands;
+
+    Device.prototype.getCommands = function (): CommandName[] {
+        return isSiren(this.getRawDevice()) ? [CommandName.DeviceTriggerAlarmSound] : originalGetCommands.call(this);
+    };
+
+    // Session and raw station are private in the typings; they are plain fields at runtime.
+    type SirenStation = {
+        rawStation?: { member?: { admin_user_id?: string } };
+        p2pSession?: { sendCommandWithStringPayload: (command: object, customData: object) => void };
+    };
+    const originalTriggerDeviceAlarmSound = Station.prototype.triggerDeviceAlarmSound;
+
+    // resetDeviceAlarmSound() calls this with 0 seconds.
+    Station.prototype.triggerDeviceAlarmSound = function (this: Station, device: Device, seconds: number): void {
+        if (!isSiren(device.getRawDevice())) {
+            originalTriggerDeviceAlarmSound.call(this, device, seconds);
+            return;
+        }
+        if (device.getStationSerial() !== this.getSerial()) {
+            throw new WrongStationError('Device is not managed by this station', {
+                context: { device: device.getSerial(), station: this.getSerial() },
+            });
+        }
+        const internal = this as unknown as SirenStation;
+        const account = internal.rawStation?.member?.admin_user_id;
+        if (!internal.p2pSession || !account) {
+            throw new Error('cannot send the siren command: the library has no P2P session or account id');
+        }
+        const channel = device.getChannel();
+        sirenLog.command(device.getName(), seconds > 0, channel);
+        internal.p2pSession.sendCommandWithStringPayload(buildSirenCommand(account, channel, seconds > 0), {
+            command: { name: CommandName.DeviceTriggerAlarmSound, value: seconds },
+        });
+    };
+
+    // The handlers are private in the typings; the library calls them through `this`. Logging must
+    // never keep a message from them.
+    const observe = (action: () => void): void => {
+        try {
+            action();
+        } catch (error) {
+            log(`The adapter could not log a message about the siren: ${String(error)}`);
+        }
+    };
+    type MessageSession = {
+        handleData: (message: SirenMessage & { dataType: number }) => void;
+        rawStation: { station_sn: string; p2p_did: string };
+    };
+    const messageSession = P2PClientProtocol.prototype as unknown as MessageSession;
+    const originalHandleData = messageSession.handleData;
+
+    messageSession.handleData = function (this: MessageSession, message): void {
+        // The handler decrypts the message in place, so it is read before.
+        if (message.dataType === P2PDataType.CONTROL || message.dataType === P2PDataType.DATA) {
+            const kind = message.dataType === P2PDataType.CONTROL ? 'report' : 'result';
+            observe(() => sirenLog.message(this.rawStation, message, kind));
+        }
+        originalHandleData.call(this, message);
+    };
+
+    const pushClient = EufySecurity.prototype as unknown as { onPushMessage: (message: unknown) => void };
+    const originalOnPushMessage = pushClient.onPushMessage;
+
+    pushClient.onPushMessage = function (message: unknown): void {
+        observe(() => sirenLog.push(message));
+        originalOnPushMessage.call(this, message);
     };
 };

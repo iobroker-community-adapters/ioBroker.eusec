@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { expect } from 'chai';
-import { DeviceType } from 'eufy-security-client';
+import { AudioCodec, DeviceType } from 'eufy-security-client';
 
 import { FakeClock, FakeProcess, flushAll, until } from './clip.test';
 import { selectClipsToDelete } from './clip';
@@ -370,7 +370,7 @@ const send = (
     serial: string,
     video = Buffer.from('video'),
     audio = Buffer.from('audio'),
-    meta = { videoCodec: 0, videoFPS: 15 },
+    meta: { videoCodec: number; audioCodec?: number; videoFPS: number } = { videoCodec: 0, videoFPS: 15 },
 ): void => {
     const videoStream = new PassThrough();
     const audioStream = new PassThrough();
@@ -437,6 +437,36 @@ describe('recording => RecordingDownloader', () => {
         expect(h.spawned[0].args).to.include('hevc');
         expect(h.spawned[0].args).to.not.include('aac');
         expect(h.spawned[0].args).to.include('20');
+    });
+
+    it('should convert the sound of a recording with AAC-ELD audio', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await request(h);
+        answer(h, 0);
+        send(h, 'CAM', undefined, undefined, { videoCodec: 1, audioCodec: AudioCodec.AAC_ELD, videoFPS: 15 });
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        expect(h.spawned[0].args).to.include('libfdk_aac');
+        const audio = h.spawned[0].args.filter((_arg, i, args) => args[i - 1] === '-i')[1];
+        expect((await fs.readFile(audio)).subarray(0, 4).toString('hex'), 'wrapped').to.equal('1a45dfa3');
+    });
+
+    it('should save a recording without its sound when that cannot be converted', async () => {
+        const h = await createHarness(20);
+        h.downloader.schedule('CAM', PATH);
+        await request(h);
+        answer(h, 0);
+        send(h, 'CAM', undefined, undefined, { videoCodec: 1, audioCodec: AudioCodec.AAC_ELD, videoFPS: 15 });
+        await h.clock.advance(FINISH_DRAIN_MS);
+        await until(() => h.spawned.length === 1);
+        await h.spawned[0].fail('Unknown decoder');
+        await until(() => h.spawned.length === 2);
+        expect(h.spawned[1].args.filter(arg => arg === '-i')).to.have.lengthOf(1);
+        await h.spawned[1].succeed(mp4WithDuration(17));
+        await until(() => h.published.length === 1);
+        expect(h.logs.warn).to.have.lengthOf(1);
+        expect(h.logs.warn[0]).to.include('saved without');
     });
 
     it('should warn and publish nothing for an error answer', async () => {

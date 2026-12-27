@@ -104,6 +104,22 @@ describe('eufyApiCompat => substituteDeviceTypes', () => {
         expect(list[0]).to.deep.equal({ device_sn: 'T814X', device_type: 89, params: [] });
     });
 
+    it('should give the Video Doorbell S4 the type of the Video Doorbell C31', () => {
+        const list = [{ device_sn: 'T8215', device_type: 97, params: [] }];
+        expect(substituteDeviceTypes(list)).to.deep.equal([{ type: 97, entry: list[0] }]);
+        expect(list[0]).to.deep.equal({ device_sn: 'T8215', device_type: 96, params: [] });
+        expect(Device.isDoorbell(97), 'unknown to the library').to.equal(false);
+        expect(Device.isDoorbell(96)).to.equal(true);
+        // The E340 livestream request is not the one reported working on an S4.
+        expect(Device.isBatteryDoorbellDualE340(96)).to.equal(false);
+    });
+
+    it('should leave the neighbours of the Video Doorbell S4 untouched', () => {
+        const list = [{ device_type: 94 }, { device_type: 95 }, { device_type: 96 }, { device_type: 98 }];
+        expect(substituteDeviceTypes(list)).to.deep.equal([]);
+        expect(list.map(entry => entry.device_type)).to.deep.equal([94, 95, 96, 98]);
+    });
+
     it('should leave known and other unknown types untouched', () => {
         const list = [{ device_type: 60 }, { device_type: 10030 }, { device_type: 0 }, { device_type: -1 }];
         expect(substituteDeviceTypes(list)).to.deep.equal([]);
@@ -605,6 +621,57 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         it('should survive a station list entry without a serial number', () => {
             keepStationsConnected(['T8113N1234']);
             expect(update(undefined, true)).to.equal(true);
+        });
+    });
+
+    describe('siren T8970 (#217)', () => {
+        const sent: { command: { commandType: number; value: string; channel: number }; custom: unknown }[] = [];
+        const bare = <T>(prototype: T, fields: object): T =>
+            Object.assign(Object.create(prototype as object) as object, fields) as unknown as T;
+        const station = bare(Station.prototype, {
+            rawStation: { station_sn: 'T8030P0000000000', member: { admin_user_id: 'admin' } },
+            p2pSession: {
+                sendCommandWithStringPayload: (command: (typeof sent)[number]['command'], custom: unknown): void => {
+                    sent.push({ command, custom });
+                },
+            },
+        });
+        const device = (type: number, station_sn = 'T8030P0000000000'): Device =>
+            bare(Device.prototype, {
+                rawDevice: {
+                    device_sn: 'T8970P0',
+                    device_name: 'Hof',
+                    station_sn,
+                    device_type: type,
+                    device_channel: 36,
+                },
+            });
+
+        beforeEach(() => {
+            sent.length = 0;
+        });
+
+        it('should give only the siren the alarm command', () => {
+            expect(device(21).hasCommand(CommandName.DeviceTriggerAlarmSound)).to.equal(true);
+            expect(device(21).hasCommand(CommandName.DeviceStartLivestream)).to.equal(false);
+            for (const type of [20, 22, 0, -1]) {
+                expect(device(type).hasCommand(CommandName.DeviceTriggerAlarmSound), String(type)).to.equal(false);
+            }
+        });
+
+        it('should start and stop the alarm test on the channel of the siren', () => {
+            station.triggerDeviceAlarmSound(device(21), 10);
+            station.resetDeviceAlarmSound(device(21));
+            expect(sent.map(({ command }) => (JSON.parse(command.value) as { cmd: number }).cmd)).to.deep.equal([
+                1826, 1871,
+            ]);
+            expect(sent.map(({ command }) => command.channel)).to.deep.equal([36, 36]);
+        });
+
+        it('should refuse a siren of another station and leave other devices to the library', () => {
+            expect(() => station.triggerDeviceAlarmSound(device(21, 'T8010P0000000000'), 10)).to.throw('not managed');
+            expect(() => station.triggerDeviceAlarmSound(device(22), 10)).to.throw('not implemented');
+            expect(sent).to.deep.equal([]);
         });
     });
 

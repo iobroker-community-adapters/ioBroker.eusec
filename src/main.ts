@@ -99,6 +99,7 @@ import {
     resolveStreamingQuality,
 } from './lib/quality';
 import { createVideoFilter, streamToGo2rtc } from './lib/video';
+import { decodeEldAudio, isEldAudio } from './lib/eldAudio';
 import { OnDemandStreams, startUntilDelivered } from './lib/ondemand';
 import { RecordingDownloader, detectionClipSource, recordingPathOf } from './lib/recording';
 import {
@@ -2366,6 +2367,11 @@ export class euSec extends Adapter {
             // The library emits the start with the first data of the camera.
             this.startLivestreamTimeout(device.getSerial());
             await this.setLivestreamStates(device, true);
+            const playableAudio = isEldAudio(metadata.audioCodec)
+                ? decodeEldAudio(audiostream, pathToFfmpeg || 'ffmpeg', message =>
+                      this.logger.warn(`Device: ${device.getSerial()} - ${message}`),
+                  )
+                : audiostream;
             if (this.onDemand) {
                 videostream.on('error', error => {
                     this.logger.error(`Device: ${device.getSerial()} - Videostream Error`, error);
@@ -2376,7 +2382,7 @@ export class euSec extends Adapter {
                 this.onDemand.attach(
                     device.getSerial(),
                     videostream,
-                    audiostream,
+                    playableAudio,
                     createVideoFilter(device.getSerial(), metadata, this.logger),
                     metadata.videoCodec === VideoCodec.H265,
                 );
@@ -2386,7 +2392,7 @@ export class euSec extends Adapter {
             const results = await streamToGo2rtc(
                 device.getSerial(),
                 videostream,
-                audiostream,
+                playableAudio,
                 this.logger,
                 this.config,
                 this.namespace,
