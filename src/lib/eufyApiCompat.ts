@@ -137,8 +137,16 @@
  * with the generic request, and another project reports livestream, ring and battery of an S4 working
  * with exactly that request (keesmod/ha-eufy-cam#252). The E340 (type 94) would get a different one.
  *
- * Known limit: not confirmed with this adapter. Which C31 settings the S4 accepts is unknown until its
- * params are posted. Its AAC-ELD sound is converted, see eldAudio.ts.
+ * Its owner confirms livestream with sound, ring, motion and person detection on a HomeBase 3. Its
+ * AAC-ELD sound is converted, see eldAudio.ts.
+ *
+ * The S4 has no param for the two quality properties of a C31 (2730 and 2731), so their states stayed
+ * empty. It reports the older ones instead: 1705 for streaming, which is also the command the library
+ * sets the quality of a C31 with, and 1286 for recording. The library has no command for the recording
+ * quality of a battery doorbell, so that property is read-only.
+ *
+ * Known limit: the quality labels are those of the C31 and unconfirmed for the S4. The recording
+ * quality is a plain number, because the value of the S4 (4) has no label in the library.
  *
  * ## 6. Kept P2P connection
  *
@@ -326,7 +334,7 @@
  * device stays an `UnknownDevice`. Its params, their changes and what the station reports about it
  * are logged, because states for alarm, battery and volume need values from a real siren.
  *
- * Known limit: confirmed by another project on a HomeBase 2 only.
+ * Confirmed on a HomeBase 3 by the owner in #217, and by another project on a HomeBase 2.
  */
 
 import {
@@ -378,6 +386,25 @@ const DEVICE_TYPE_SUBSTITUTES: Readonly<Record<number, DeviceTypeSubstitute>> = 
 /** Properties of the substitute type that a device model has no param for, by model. */
 const PROPERTIES_WITHOUT_PARAM: ReadonlyMap<unknown, readonly string[]> = new Map([
     ['T814X', [PropertyName.DeviceDualCamWatchViewMode, PropertyName.DeviceEnabled]], // eufyCam C37, #198
+]);
+
+/** Properties of the substitute type that a device model reports in another param, by model. */
+const PROPERTIES_WITH_OTHER_PARAM: ReadonlyMap<unknown, Readonly<Record<string, object>>> = new Map([
+    [
+        'T8215', // Video Doorbell S4, #217
+        {
+            [PropertyName.DeviceVideoStreamingQuality]: {
+                key: CommandType.CMD_BAT_DOORBELL_VIDEO_QUALITY,
+                commandId: CommandType.CMD_BAT_DOORBELL_VIDEO_QUALITY,
+            },
+            [PropertyName.DeviceVideoRecordingQuality]: {
+                key: CommandType.CMD_SET_RECORD_QUALITY,
+                commandId: CommandType.CMD_SET_RECORD_QUALITY,
+                writeable: false,
+                states: undefined,
+            },
+        },
+    ],
 ]);
 
 /** The HomeBase chime settings the library gives every battery doorbell - see section 15 above. */
@@ -762,7 +789,8 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
         return stations;
     };
 
-    // Drop the properties of the substitute type that the real model has no param for.
+    // Drop the properties of the substitute type that the real model has no param for, and read those
+    // it reports in another param from there.
     const originalGetPropertiesMetadata = Device.prototype.getPropertiesMetadata;
 
     Device.prototype.getPropertiesMetadata = function (hidden?: boolean): IndexedProperty {
@@ -771,6 +799,12 @@ export const applyEufyApiCompatibility = (log: (message: string) => void, warn: 
         // The library returns a fresh object on every call, so deleting from it is safe.
         for (const name of PROPERTIES_WITHOUT_PARAM.get(raw?.device_model) ?? []) {
             delete metadata[name];
+        }
+        for (const [name, change] of Object.entries(PROPERTIES_WITH_OTHER_PARAM.get(raw?.device_model) ?? {})) {
+            if (metadata[name]) {
+                // A copy: the property itself belongs to the library and is shared by all devices.
+                metadata[name] = { ...metadata[name], ...change };
+            }
         }
         // 15. A doorbell that is its own station has no HomeBase chime to set.
         if (raw?.device_sn && raw.device_sn === raw.station_sn) {

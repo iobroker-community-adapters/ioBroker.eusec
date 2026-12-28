@@ -432,6 +432,50 @@ describe('eufyApiCompat => applyEufyApiCompatibility', () => {
         });
     });
 
+    describe('quality of the Video Doorbell S4 (#217)', () => {
+        const streaming = PropertyName.DeviceVideoStreamingQuality;
+        const recording = PropertyName.DeviceVideoRecordingQuality;
+        const doorbell = (model: unknown, type = DeviceType.BATTERY_DOORBELL_C31): Device =>
+            Object.assign(Object.create(Device.prototype) as object, {
+                rawDevice: { station_sn: 'T8030P0', device_sn: 'T8215P0', device_type: type, device_model: model },
+                properties: {},
+                rawProperties: {},
+            }) as unknown as Device;
+
+        it('should read both from the params the S4 reports', () => {
+            const s4 = doorbell('T8215');
+            s4.updateRawProperty(1705, '0', 'http');
+            s4.updateRawProperty(1286, '4', 'http');
+            expect(s4.getPropertyValue(streaming)).to.equal(0);
+            expect(s4.getPropertyValue(recording)).to.equal(4);
+            s4.updateRawProperty(1705, '3', 'p2p');
+            expect(s4.getPropertyValue(streaming), 'a change').to.equal(3);
+        });
+
+        it('should keep the streaming quality writable and the recording quality read-only', () => {
+            const metadata = doorbell('T8215').getPropertiesMetadata();
+            expect(metadata[streaming]).to.include({ writeable: true, key: 1705, commandId: 1705 });
+            expect(metadata[streaming]).to.have.property('states').that.includes({ 0: 'Auto', 3: 'High' });
+            expect(metadata[recording]).to.include({ writeable: false, key: 1286 });
+            expect((metadata[recording] as { states?: unknown }).states).to.equal(undefined);
+        });
+
+        it('should leave a real C31 and other model spellings alone, also after an S4', () => {
+            doorbell('T8215').getPropertiesMetadata();
+            for (const model of ['T8223', 't8215', 'T8215 ', '', undefined, null, 8215, '__proto__', 'constructor']) {
+                const metadata = doorbell(model).getPropertiesMetadata();
+                expect(metadata[streaming].key, String(model)).to.equal(2730);
+                expect(metadata[recording], String(model)).to.include({ key: 2731, writeable: true });
+            }
+        });
+
+        it('should not add the properties to a type without them', () => {
+            const sensor = doorbell('T8215', DeviceType.SENSOR);
+            expect(sensor.hasProperty(streaming)).to.equal(false);
+            expect(sensor.hasProperty(recording)).to.equal(false);
+        });
+    });
+
     describe('HomeBase chime of a doorbell that is its own station (#211)', () => {
         // Same stand-in as above: the metadata only reads the raw device.
         const doorbell = (rawDevice: unknown): Device =>
