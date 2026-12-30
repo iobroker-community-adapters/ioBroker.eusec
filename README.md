@@ -110,7 +110,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 
 MIT License
 
-Copyright (c) 2025-2026 iobroker-community-adapters <iobroker-community-adapters@gmx.de>  
+Copyright (c) 2025-2027 iobroker-community-adapters <iobroker-community-adapters@gmx.de>  
 Copyright (c) 2020-2024 bropat <patrick.broetto@gmail.com>
 
 The web pages in `www/` that go2rtc serves are taken from [go2rtc](https://github.com/AlexxIT/go2rtc),
