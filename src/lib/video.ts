@@ -22,7 +22,8 @@ const geometries = new Map<string, string>();
  * Both steps keep green macroblocks away from the player. A livestream can begin in another
  * resolution or with unreadable pictures, which the keyframe gate holds back. The cameras declare a
  * fixed level 4.2 in their SPS, which makes decoders that stop at a lower level fail - the level
- * patcher fixes that. Only H.264 has that layout, anything else is handed to go2rtc untouched.
+ * patcher fixes that. Only H.264 has that layout, anything else is handed to go2rtc untouched - also
+ * H.265 that the library reports as H.264.
  *
  * @param camera Serial of the device, for the log and the resolution of its last livestream
  * @param metadata Metadata of the livestream
@@ -34,16 +35,23 @@ export const createVideoFilter = (camera: string, metadata: StreamMetadata, log:
         return new stream.PassThrough();
     }
     const expected = geometries.get(camera);
-    const gate = createKeyframeGate(expected, (geometry, dropped) => {
-        if (geometry) {
-            geometries.set(camera, geometry);
-        }
-        if (dropped > 0) {
+    const gate = createKeyframeGate(
+        expected,
+        (geometry, dropped) => {
+            if (geometry) {
+                geometries.set(camera, geometry);
+            }
+            if (dropped > 0) {
+                log.info(
+                    `streamToGo2rtc(): ${camera} - Livestream did not start with a clean keyframe at ${expected ?? 'a known resolution'}, dropped ${dropped} bytes up to the second keyframe (${geometry ?? 'resolution unknown'})`,
+                );
+            }
+        },
+        headers =>
             log.info(
-                `streamToGo2rtc(): ${camera} - Livestream did not start with a clean keyframe at ${expected ?? 'a known resolution'}, dropped ${dropped} bytes up to the second keyframe (${geometry ?? 'resolution unknown'})`,
-            );
-        }
-    });
+                `streamToGo2rtc(): ${camera} - The camera sends video, but no keyframe a player can start with (NAL units ${headers.join(', ') || 'none'})`,
+            ),
+    );
     const patcher = createSpsLevelPatcher(metadata.videoFPS, (from, to) =>
         log.info(
             `streamToGo2rtc(): ${camera} - Declared H.264 level ${(from / 10).toFixed(1)} replaced with ${(to / 10).toFixed(1)}`,

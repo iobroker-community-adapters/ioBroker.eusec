@@ -353,6 +353,18 @@ const NAL_TYPE_SLICE = 1;
 /** NAL unit type of a slice of a keyframe (IDR picture). */
 const NAL_TYPE_IDR = 5;
 
+/**
+ * Tells whether a NAL unit is the VPS of an H.265 stream, which H.264 does not have.
+ *
+ * @param data Annex B data
+ * @param header Offset of the first byte after the start code
+ * @returns true for the complete two byte header of a VPS, which no NAL unit of H.264 begins with
+ */
+export const isH265Vps = (data: Buffer, header: number): boolean => data[header] === 0x40 && data[header + 1] === 0x01;
+
+/** Held back bytes after which a stream is reported that shows no usable keyframe. */
+const REPORT_HELD_AFTER = 4 * 1024 * 1024;
+
 /** Bytes without any picture after which a stream counts as a cold start, not a warm one. */
 const MAX_LEAD_IN = 64 * 1024;
 
@@ -380,6 +392,9 @@ const geometryAt = (buffer: Buffer, at: number): string | undefined => {
  * read, ends the same way. A livestream that starts with a readable SPS of the expected size
  * followed by a keyframe is handed on untouched, so only the other ones pay for the wait.
  *
+ * An H.265 stream is handed on from its first VPS: the library reports H.264 for an H.265 stream
+ * whose first frame does not begin with a VPS, and none of the units looked for here occurs in it.
+ *
  * Known limit: a held-back start loses up to two keyframe intervals (about 2 s on the tested
  * cameras), also when no resolution is known yet or the quality setting was changed. A camera
  * whose first keyframe interval in the wrong resolution lasts longer than one interval still
@@ -387,16 +402,20 @@ const geometryAt = (buffer: Buffer, at: number): string | undefined => {
  *
  * @param expected Resolution (`<width>x<height>`) the last livestream of the device ran at, if known
  * @param onOpen Called once when the stream is handed on, with the resolution of the SPS in front of the keyframe it opens at (undefined if none or unreadable) and the bytes dropped before it (0 for a warm start)
+ * @param onHeld Called once when a lot of data arrived and the stream is still held back, with the headers of the NAL units seen so far as hex
  * @returns A transform stream to put in front of go2rtc
  */
 export const createKeyframeGate = (
     expected: string | undefined,
     onOpen?: (geometry: string | undefined, dropped: number) => void,
+    onHeld?: (headers: string[]) => void,
 ): Transform => {
     let carry: Buffer = Buffer.alloc(0);
     let dropped = 0;
     let keyframes = 0;
     let open = false;
+    let held = false;
+    const headers = new Set<string>();
     // Whether the stream was judged yet. That happens at its first picture: a warm start has a
     // readable SPS of the expected size in front of it and begins with a keyframe.
     let judged = false;
@@ -423,6 +442,13 @@ export const createKeyframeGate = (
                 }
                 const type = buffer[i + 3] & 0x1f;
                 const start = i > 0 && buffer[i - 1] === 0 ? i - 1 : i;
+                headers.add(buffer.toString('hex', i + 3, i + 4));
+                if (isH265Vps(buffer, i + 3)) {
+                    open = true;
+                    carry = Buffer.alloc(0);
+                    callback(null, buffer.subarray(start));
+                    return;
+                }
                 // Only the first slice of a picture has first_mb_in_slice 0, which is coded as the
                 // single bit 1. The other slices of the same keyframe must not count.
                 const keyframe = type === NAL_TYPE_IDR && (buffer[i + 4] & 0x80) !== 0;
@@ -472,6 +498,10 @@ export const createKeyframeGate = (
             carry = Buffer.from(buffer.subarray(keep));
             unit = unit < 0 ? -1 : unit - keep;
             resume = Math.max(0, i - keep);
+            if (!held && dropped > REPORT_HELD_AFTER) {
+                held = true;
+                onHeld?.([...headers].sort());
+            }
             callback();
         },
     });

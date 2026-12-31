@@ -235,6 +235,56 @@ describe('video => createVideoFilter', () => {
         );
     });
 
+    // The library reports H.264 for every H.265 stream whose first frame does not begin with a VPS.
+    const vps = Buffer.from('0000000140010c01ffff', 'hex');
+    const hevcIdr = Buffer.from('000000012601af08', 'hex');
+    const hevcP = Buffer.from('000000010201d009', 'hex');
+    const aud = Buffer.from('00000001460110', 'hex');
+
+    it('should hand on H.265 that the library reports as H.264', async () => {
+        const input = Buffer.concat([vps, hevcIdr, hevcP, hevcP]);
+        const { out } = await run(h264, input, 'T8-hevc');
+
+        expect(out.equals(input)).to.equal(true);
+    });
+
+    it('should hand on H.265 reported as H.264 from its VPS', async () => {
+        const input = Buffer.concat([aud, vps, hevcIdr, hevcP]);
+        const { out } = await run(h264, input, 'T8-hevc-aud');
+
+        expect(out.equals(input.subarray(aud.length))).to.equal(true);
+    });
+
+    it('should hand on H.265 reported as H.264 whose VPS only arrives after much picture data', async () => {
+        const start = Buffer.concat([hevcP, Buffer.alloc(100 * 1024, 0xff)]);
+        const picture = Buffer.concat([vps, hevcIdr, hevcP]);
+        const video = createVideoFilter('T8-hevc-late', h264, createLog().log);
+        const chunks: Buffer[] = [];
+        video.on('data', (chunk: Buffer) => chunks.push(chunk));
+        for (const chunk of [start, picture.subarray(0, 4), picture.subarray(4, 5), picture.subarray(5)]) {
+            video.write(chunk);
+        }
+        video.end();
+        await new Promise(resolve => video.once('end', resolve));
+
+        expect(Buffer.concat(chunks).equals(picture)).to.equal(true);
+    });
+
+    it('should not take an H.264 P slice for the VPS of H.265', async () => {
+        const { out } = await run(h264, Buffer.from('000000014101ffff', 'hex'), 'T8-p-slice');
+
+        expect(out.length).to.equal(0);
+    });
+
+    it('should report once which NAL units a stream without any keyframe holds', async () => {
+        const slice = Buffer.concat([p, Buffer.alloc(1024 * 1024, 0xff)]);
+        const { out, infos } = await run(h264, Buffer.concat(Array(6).fill(slice)), 'T8-no-idr');
+
+        expect(out.length).to.equal(0);
+        expect(infos).to.have.length(1);
+        expect(infos[0]).to.contain('T8-no-idr').and.to.contain('41');
+    });
+
     it('should hand on H.265 untouched, even when it does not start with parameter sets', async () => {
         const input = Buffer.concat([p, idr]);
         const { out } = await run(metadata, input, 'T8-h265');

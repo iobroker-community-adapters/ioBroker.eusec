@@ -66,6 +66,10 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 	### **WORK IN PROGRESS**
 -->
 
+### **WORK IN PROGRESS**
+- (typhosj) A livestream in H.265 that does not begin with a parameter set reaches the player again; the adapter took it for H.264 and waited for a keyframe that never came ("the camera delivered no video within 300 seconds")
+- (typhosj) The log names the received NAL units when a camera sends video without any keyframe a player can start with
+
 ### 3.8.0 (2026-12-28)
 - (typhosj) The page "Health" of admin 8.4.0 and later now shows what only the adapter knows: a missing eufy login, a verification code or captcha the eufy cloud waits for, go2rtc that keeps stopping or is not available on the host, the bundled old go2rtc in use, livestreams on demand that could not start, event clips configured without go2rtc, and devices that refused the certificate of the https player
 - (typhosj) Device Manager: every station and device of the instance is a card in the device list of admin and in the new first tab "Devices" of the instance settings, with connection, battery, Wi-Fi signal and the last event picture. A card opens the player, starts and stops the livestream, sets the guard mode and restarts the station

@@ -16,7 +16,6 @@ import {
     type PropertyValue,
     type StreamMetadata,
     type PropertyMetadataNumeric,
-    VideoCodec,
     type PropertyMetadataAny,
     type LoginOptions,
     type Picture,
@@ -2384,7 +2383,6 @@ export class euSec extends Adapter {
                     videostream,
                     playableAudio,
                     createVideoFilter(device.getSerial(), metadata, this.logger),
-                    metadata.videoCodec === VideoCodec.H265,
                 );
                 return;
             }

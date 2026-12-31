@@ -2,6 +2,8 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import stream, { type Duplex, type Readable } from 'node:stream';
 
+import { isH265Vps } from './h264';
+
 /**
  * Livestreams that start when somebody watches them.
  *
@@ -149,20 +151,18 @@ interface Sink {
  * Finds where a request that joins a running livestream can begin: the start code of the next
  * parameter set that introduces a keyframe - SPS of H.264, VPS of H.265. The camera does not send
  * its video in whole frames, and go2rtc only recognises the format by a start code at the very
- * first byte ("magic: unsupported header" otherwise).
+ * first byte ("magic: unsupported header" otherwise). Looks for both, because the library reports
+ * H.264 for some H.265 streams.
  *
  * @param data A chunk of the Annex B video stream
- * @param h265 Whether the stream is H.265 instead of H.264
  * @returns Offset of the four byte start code, or -1 if the chunk holds none
  */
-export const findKeyframeStart = (data: Buffer, h265 = false): number => {
+export const findKeyframeStart = (data: Buffer): number => {
     for (let i = 0; i + 3 < data.length; i++) {
         if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 1) {
             continue;
         }
-        // The NAL header differs between the codecs - an H.264 P slice (0x41) reads as an H.265 VPS.
-        const header = data[i + 3];
-        if (h265 ? ((header >> 1) & 0x3f) === 32 : (header & 0x1f) === 7) {
+        if (isH265Vps(data, i + 3) || (data[i + 3] & 0x1f) === 7) {
             return i > 0 && data[i - 1] === 0 ? i - 1 : i;
         }
     }
@@ -192,7 +192,6 @@ interface Live {
     audioSeen: boolean;
     /** No audio arrived within audioTimeout - audio requests are answered right away. */
     mute: boolean;
-    h265: boolean;
     audioTimer?: unknown;
 }
 
@@ -309,9 +308,8 @@ export class OnDemandStreams {
      * @param video Video stream from the camera
      * @param audio Audio stream from the camera
      * @param videoFilter Transform the video passes before it reaches go2rtc
-     * @param h265 Whether the video is H.265 instead of H.264
      */
-    public attach(serial: string, video: Readable, audio: Readable, videoFilter?: Duplex, h265 = false): void {
+    public attach(serial: string, video: Readable, audio: Readable, videoFilter?: Duplex): void {
         const session = this.session(serial);
         this.endLive(session);
         session.starting = false;
@@ -324,7 +322,6 @@ export class OnDemandStreams {
             videoSeen: false,
             audioSeen: false,
             mute: false,
-            h265,
         };
         session.live = live;
 
@@ -672,7 +669,7 @@ export class OnDemandStreams {
             if (!sink.aligned) {
                 // A request that joins a running livestream starts at the next keyframe or audio
                 // frame - go2rtc detects the format from the first bytes and refuses anything else.
-                const offset = track === 'video' ? findKeyframeStart(chunk, session.live?.h265) : findAdtsStart(chunk);
+                const offset = track === 'video' ? findKeyframeStart(chunk) : findAdtsStart(chunk);
                 if (offset < 0) {
                     continue;
                 }

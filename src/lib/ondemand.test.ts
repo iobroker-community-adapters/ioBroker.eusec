@@ -865,7 +865,7 @@ describe('ondemand => joining a running livestream', () => {
 
     it('should accept a three byte start code and an H.265 VPS', () => {
         expect(findKeyframeStart(Buffer.from([9, 9, 0, 0, 1, 0x67]))).to.equal(2);
-        expect(findKeyframeStart(Buffer.from([0, 0, 0, 1, 0x40, 1]), true)).to.equal(0);
+        expect(findKeyframeStart(Buffer.from([0, 0, 0, 1, 0x40, 1]))).to.equal(0);
     });
 
     it('should wait for the next chunk when a chunk holds no keyframe', () => {
