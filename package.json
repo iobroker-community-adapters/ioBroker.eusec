@@ -29,14 +29,13 @@
     "@iobroker/adapter-core": "^3.4.3",
     "@iobroker/dm-utils": "^3.3.0",
     "eufy-security-client": "4.1.1-1",
-    "ffmpeg-for-homebridge": "^2.2.2",
+    "ffmpeg-for-homebridge": "^2.2.3",
     "go2rtc-static": "^1.9.4",
     "got": "^16.3.1",
     "i18n-iso-countries": "^7.14.0"
   },
   "overrides": {
-    "tar": "^8.0.2",
-    "glob": "^14.0.9",
+    "glob": "^15.0.20",
     "mocha": {
       "minimatch": "^11.0.12"
     }
