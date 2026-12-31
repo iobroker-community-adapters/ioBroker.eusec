@@ -43,6 +43,9 @@ The Device Manager runs its card actions on `sendTo` messages: whoever may send 
 
 Information about supported devices can be found [here](https://github.com/iobroker-community-adapters/ioBroker.eusec/blob/master/docs/devices.md).
 
+> [!NOTE]
+> Some newer eufy cameras and doorbells use WebRTC when they are connected directly to the Wi-Fi without a HomeBase, for example the eufyCam S4 (T8172). This adapter only supports P2P and cannot start a livestream on them. The adapter [eufy-next](https://github.com/Exc3pt10n/ioBroker.eufy-next) can be used for such devices and can be installed in parallel to eusec. See the [list of affected devices](https://github.com/iobroker-community-adapters/ioBroker.eusec/blob/master/docs/devices.md#cameras-without-a-homebase-that-need-webrtc).
+
 ## Credits
 
 This adapter would not have been possible without the great work of Patrick Broetto (brobat) <https://github.com/bropat>, who created previous releases of this adapter.
@@ -69,6 +72,7 @@ A detailed description (in German) is available at our forum (https://forum.iobr
 ### **WORK IN PROGRESS**
 - (typhosj) A livestream in H.265 that does not begin with a parameter set reaches the player again; the adapter took it for H.264 and waited for a keyframe that never came ("the camera delivered no video within 300 seconds")
 - (typhosj) The log names the received NAL units when a camera sends video without any keyframe a player can start with
+- (@GermanBluefox) README: note about cameras without a HomeBase that need WebRTC, and the adapter eufy-next for them (#221)
 
 ### 3.8.0 (2026-12-28)
 - (typhosj) The page "Health" of admin 8.4.0 and later now shows what only the adapter knows: a missing eufy login, a verification code or captcha the eufy cloud waits for, go2rtc that keeps stopping or is not available on the host, the bundled old go2rtc in use, livestreams on demand that could not start, event clips configured without go2rtc, and devices that refused the certificate of the https player
