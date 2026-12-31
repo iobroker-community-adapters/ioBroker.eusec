@@ -18,6 +18,30 @@ with the library alone; the adapter corrects them itself.
 | Cameras on a HomeBase 3 (T8030), including models the library does not know such as the T8B00 | The HomeBase's own recording of a detection as an event clip in `clip_path`. The HomeBase 3 refuses the library's download request; the adapter sends the request the station accepts. A camera without a livestream in the adapter gets `clip_path` as well. | The recording arrives about 30 seconds to 3 minutes after the event. A camera without a livestream has no `record_clip`; on the others `record_clip` records from the livestream, because the HomeBase has no recording for a manual request. | [Forum](https://forum.iobroker.net/topic/85382) |
 | HomeBase 2 (T8010) | The station reports the livestream status of channel 0 after every doorbell event, though no device uses that channel any more; the library logged "Station stop rtsp livestream error" each time. The adapter drops the status of a channel without device and says so once in the log. | | [#212](https://github.com/iobroker-community-adapters/ioBroker.eusec/issues/212) |
 
+## Cameras without a HomeBase that need WebRTC
+
+The eufy app reaches some newer devices over WebRTC only when they are connected directly to the Wi-Fi.
+The library only knows P2P. If the eufy cloud names no P2P address for such a device,
+`station.connection` stays `false`, no livestream starts, and the log shows "All address lookup
+tentatives failed". The adapter settings do not change that.
+
+- Confirmed with this adapter: eufyCam S4 (T8172), see
+  [#221](https://github.com/iobroker-community-adapters/ioBroker.eusec/issues/221).
+- Probably affected, according to the rules of the eufy app that other projects read out: eufyCam E52
+  (T8174), SoloCam E50 (T8180), Video Doorbell S4 (T8215), C45 (T8217), C31 (T8223) and C30 (T8224),
+  Window Camera E10 (T8404), TrackLight Cam S1 (T8L60), and most SoloCam S340 (T8170) from firmware
+  3.4.0.0.
+
+What helps:
+
+- Connect the camera to a HomeBase 3, if it supports that. The connection then runs over the P2P
+  connection of the HomeBase. Another project confirmed this for the eufyCam S4; with this adapter it
+  is not confirmed yet.
+- Use the adapter [eufy-next](https://github.com/Exc3pt10n/ioBroker.eufy-next), which can be installed
+  in parallel to eusec. The livestream of an eufyCam S4 without a HomeBase was confirmed with it.
+
+## Report a device
+
 Your device is missing from both lists or does not work as described? Open an
 [issue](https://github.com/iobroker-community-adapters/ioBroker.eusec/issues) with the model number
 and a debug log of the adapter start (see [Debugging](debugging.md)).
